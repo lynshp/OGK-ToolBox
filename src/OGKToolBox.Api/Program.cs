@@ -333,7 +333,7 @@ static ConfigurationResponse Configuration(ConfigurationView view) => new(view.I
         file.Entries.Select(entry => new ConfigurationEntryResponse(entry.Section, entry.Key,
             entry.Value, entry.DisplayValue, entry.ValueKind, entry.LineNumber, entry.Description,
             entry.IsSensitive, entry.IsKnown, entry.Locator, entry.IsPresent, entry.DefaultValue,
-            entry.RequiredModsOrEmpty)).ToArray())).ToArray(),
+            entry.RequiredModsOrEmpty)).ToArray(), file.ReadError)).ToArray(),
     view.Mods.Select(mod => new InstalledModResponse(mod.Id, mod.Name, mod.FileName, mod.Kind, mod.IsEnabled,
         mod.Version, mod.LastWriteTime, mod.Size, mod.ChineseName, mod.Description,
         mod.ConfigurationEntries.Select(entry => new ConfigurationEntryResponse(entry.Section, entry.Key,
@@ -374,7 +374,7 @@ public sealed record InstalledModResponse(string Id, string Name, string FileNam
     IReadOnlyList<ConfigurationEntryResponse> ConfigurationEntries);
 public sealed record ConfigurationFileResponse(GameConfigurationFileKind Kind, string DisplayName, bool Exists,
     string EncodingName, string NewLineName, DateTimeOffset? LastWriteTime, long Size, string ContentHash,
-    IReadOnlyList<ConfigurationEntryResponse> Entries);
+    IReadOnlyList<ConfigurationEntryResponse> Entries, string? ReadError = null);
 public sealed record ConfigurationEntryResponse(string Section, string Key, string Value, string DisplayValue, ConfigurationValueKind ValueKind,
     int LineNumber, string Description, bool IsSensitive, bool IsKnown, string Locator, bool IsPresent,
     string DefaultValue, IReadOnlyList<string> RequiredMods);

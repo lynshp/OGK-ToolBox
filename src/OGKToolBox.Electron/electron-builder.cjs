@@ -5,6 +5,8 @@ const config = {
   appId: "com.ogk.toolbox",
   productName: "OGK ToolBox",
   npmRebuild: false,
+  beforePack: require("./scripts/verify-installer-ui.cjs"),
+  artifactBuildStarted: require("./scripts/verify-installer-ui.cjs"),
   asarUnpack: [
     "dist-electron/electron/providers/**/*",
     "dist-electron/electron/simgeki-io4-controller.js",
@@ -15,6 +17,7 @@ const config = {
   icon: "build/toolbox-icon.ico",
   win: { icon: "build/toolbox-icon.ico", target: ["nsis"] },
   nsis: {
+    include: "build/installer.nsh",
     oneClick: false,
     allowToChangeInstallationDirectory: true,
     createDesktopShortcut: true,

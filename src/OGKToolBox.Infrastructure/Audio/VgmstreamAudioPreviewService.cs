@@ -30,7 +30,7 @@ public sealed class VgmstreamAudioPreviewService(string executablePath) : IAudio
         Directory.CreateDirectory(cacheDirectory);
         var info = new FileInfo(inputPath);
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            $"{Path.GetFullPath(inputPath)}|{info.LastWriteTimeUtc.Ticks}|{info.Length}")));
+            $"single-pass-v1|{Path.GetFullPath(inputPath)}|{info.LastWriteTimeUtc.Ticks}|{info.Length}")));
         var outputPath = Path.Combine(cacheDirectory, key + ".wav");
         if (IsValidWave(outputPath)) return outputPath;
 
@@ -69,6 +69,7 @@ public sealed class VgmstreamAudioPreviewService(string executablePath) : IAudio
             RedirectStandardError = true,
             RedirectStandardOutput = true
         };
+        start.ArgumentList.Add("-i"); // Preview the original stream once, ignoring game loop points.
         start.ArgumentList.Add("-o");
         start.ArgumentList.Add(temporaryPath);
         start.ArgumentList.Add(inputPath);

@@ -1,3 +1,5 @@
+import { usePageLoading } from "./page-loading";
+import { LoadingSkeleton } from "./loading-skeleton";
 import { GithubSourceHelp } from "./github-source-help";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { OptionDirectory, OptionPackage, PackageManifest, PackageProgress, RemoteOptionPackage } from "./bridge";
@@ -14,7 +16,7 @@ type PageScope = {
   directoryRequest: number;
   directory: OptionDirectory | null;
   downloads: Record<string, PackageProgress>;
-  completedDownloads: Set<string>;
+  settledDownloads: Set<string>;
   batchDownloading: boolean;
 };
 const packageKey = (name: string) => name.toLowerCase();
@@ -45,7 +47,7 @@ function compareVersions(local: string, remote: RemoteOptionPackage): number {
 }
 function formatRate(value: number): string { return value > 0 ? `${formatSize(value)}/秒` : "—"; }
 function phaseLabel(phase: PackageProgress["phase"]): string {
-  return phase === "downloading" ? "下载中" : phase === "verifying" ? "校验中" : phase === "extracting" ? "解压中" : phase === "installing" ? "安装中" : phase === "completed" ? "已完成" : phase === "cancelled" ? "已取消" : phase === "error" ? "失败" : "处理中";
+  return phase === "cancelling" ? "正在取消…" : phase === "downloading" ? "下载中" : phase === "verifying" ? "校验中" : phase === "extracting" ? "解压中" : phase === "installing" ? "安装中" : phase === "completed" ? "已完成" : phase === "cancelled" ? "已取消" : phase === "error" ? "失败" : "处理中";
 }
 export function OptionPackagesPage({ root, initialManifest, initialDirectory, activeDownloads, onDirectoryLoaded, onDownloadStarted, onRepositoryConnected }: { root: string; initialManifest?: PackageManifest | null; initialDirectory?: OptionDirectory | null; activeDownloads?: PackageProgress[]; onDirectoryLoaded?: (directory: OptionDirectory) => void; onDownloadStarted?: (progress: PackageProgress) => void; onRepositoryConnected?: (manifest: PackageManifest) => void }) {
   const [directory, setDirectory] = useState<OptionDirectory | null>(initialDirectory ?? null);
@@ -56,13 +58,14 @@ export function OptionPackagesPage({ root, initialManifest, initialDirectory, ac
   const [updateMessage, setUpdateMessage] = useState("");
   const [manifest, setManifest] = useState<PackageManifest | null>(initialManifest ?? null);
   const [manifestLoading, setManifestLoading] = useState(false);
+  usePageLoading("option-packages", loading || manifestLoading);
   const [manifestError, setManifestError] = useState("");
   const [batchDownloading, setBatchDownloading] = useState(false);
   const [downloads, setDownloads] = useState<Record<string, PackageProgress>>(() => initialOptionDownloads(activeDownloads));
   const [deleting, setDeleting] = useState("");
   const currentRoot = useRef(root);
   currentRoot.current = root;
-  const scopeRef = useRef<PageScope>({ root, active: true, directoryRequest: 0, directory: initialDirectory ?? null, downloads: initialOptionDownloads(activeDownloads), completedDownloads: new Set(), batchDownloading: false });
+  const scopeRef = useRef<PageScope>({ root, active: true, directoryRequest: 0, directory: initialDirectory ?? null, downloads: initialOptionDownloads(activeDownloads), settledDownloads: new Set(), batchDownloading: false });
   const isCurrent = (scope: PageScope) => scope.active && scopeRef.current === scope && currentRoot.current === scope.root;
   const publishDownloads = (scope: PageScope, next: Record<string, PackageProgress>) => {
     if (!isCurrent(scope)) return;
@@ -106,24 +109,30 @@ export function OptionPackagesPage({ root, initialManifest, initialDirectory, ac
     } finally { if (isCurrent(scope) && request === scope.directoryRequest) setLoading(false); }
   };
   const completeDownload = (scope: PageScope, downloadId: string) => {
-    if (!isCurrent(scope) || scope.completedDownloads.has(downloadId)) return;
-    scope.completedDownloads.add(downloadId);
+    if (!isCurrent(scope) || scope.settledDownloads.has(downloadId)) return;
+    scope.settledDownloads.add(downloadId);
     const progress = scope.downloads[downloadId];
     if (progress) publishDownloads(scope, { ...scope.downloads, [downloadId]: { ...progress, phase: "completed", percent: 100, speed: 0, message: "安装已完成，正在更新目录…" } });
     void refresh(false, scope);
   };
   const failDownload = (scope: PageScope, downloadId: string, reason: unknown) => {
-    if (!isCurrent(scope)) return;
+    if (!isCurrent(scope) || scope.settledDownloads.has(downloadId)) return;
+    scope.settledDownloads.add(downloadId);
     const message = reason instanceof Error ? reason.message : "下载或安装失败。";
     if (message.includes("下载已取消")) { clearDownload(scope, downloadId); return; }
     const progress = scope.downloads[downloadId];
     if (progress) publishDownloads(scope, { ...scope.downloads, [downloadId]: { ...progress, phase: "error", error: message, message } });
   };
   const applyProgress = (scope: PageScope, progress: PackageProgress) => {
-    if (progress.kind !== "option" || !isCurrent(scope) || !scope.downloads[progress.downloadId]) return;
+    if (progress.kind !== "option" || !isCurrent(scope) || scope.settledDownloads.has(progress.downloadId) || !scope.downloads[progress.downloadId]) return;
+    const terminal = ["completed", "cancelled", "error"].includes(progress.phase);
+    if (scope.downloads[progress.downloadId].phase === "cancelling" && !terminal) return;
     if (progress.phase === "completed") completeDownload(scope, progress.downloadId);
-    else if (progress.phase === "cancelled") clearDownload(scope, progress.downloadId);
-    else publishDownloads(scope, { ...scope.downloads, [progress.downloadId]: progress });
+    else if (progress.phase === "cancelled") { scope.settledDownloads.add(progress.downloadId); clearDownload(scope, progress.downloadId); }
+    else {
+      if (terminal) scope.settledDownloads.add(progress.downloadId);
+      publishDownloads(scope, { ...scope.downloads, [progress.downloadId]: progress });
+    }
   };
   const checkUpdates = async () => {
     if (manifestLoading) return;
@@ -141,7 +150,7 @@ export function OptionPackagesPage({ root, initialManifest, initialDirectory, ac
     finally { if (isCurrent(scope)) setManifestLoading(false); }
   };
   useEffect(() => {
-    const scope: PageScope = { root, active: true, directoryRequest: 0, directory: initialDirectory ?? null, downloads: initialOptionDownloads(activeDownloads), completedDownloads: new Set(), batchDownloading: false };
+    const scope: PageScope = { root, active: true, directoryRequest: 0, directory: initialDirectory ?? null, downloads: initialOptionDownloads(activeDownloads), settledDownloads: new Set(), batchDownloading: false };
     scopeRef.current = scope;
     setDirectory(initialDirectory ?? null);
     setSelection({ name: initialDirectory?.packages[0]?.name ?? "", directoryPath: initialDirectory?.packages[0]?.directoryPath ?? "" });
@@ -167,7 +176,7 @@ export function OptionPackagesPage({ root, initialManifest, initialDirectory, ac
     if (!activeDownloads) return;
     const scope = scopeRef.current;
     for (const progress of activeDownloads) {
-      if (progress.kind !== "option" || !isCurrent(scope) || scope.completedDownloads.has(progress.downloadId)) continue;
+      if (progress.kind !== "option" || !isCurrent(scope) || scope.settledDownloads.has(progress.downloadId)) continue;
       if (!scope.downloads[progress.downloadId] && activeDownload(progress)) publishDownloads(scope, { ...scope.downloads, [progress.downloadId]: progress });
       else applyProgress(scope, progress);
     }
@@ -266,12 +275,18 @@ export function OptionPackagesPage({ root, initialManifest, initialDirectory, ac
       if (isCurrent(scope)) setManifestError(reason instanceof Error ? reason.message : "读取更新清单失败，无法开始批量下载。");
     } finally { if (isCurrent(scope)) { scope.batchDownloading = false; setBatchDownloading(false); } }
   };
-  const cancelDownload = (downloadId: string) => { if (activeDownload(scopeRef.current.downloads[downloadId])) window.ogk.cancelPackage(downloadId); };
+  const cancelDownload = (downloadId: string) => {
+    const scope = scopeRef.current;
+    const progress = scope.downloads[downloadId];
+    if (!isCurrent(scope) || !activeDownload(progress) || progress.phase === "cancelling") return;
+    publishDownloads(scope, { ...scope.downloads, [downloadId]: { ...progress, phase: "cancelling", speed: 0, message: "正在取消…" } });
+    window.ogk.cancelPackage(downloadId);
+  };
   const statusFor = (item: DisplayPackage): string => downloadFor(item)?.phase === "completed" ? "正在更新目录…" : item.remoteOnly ? "未下载" : item.remoteState === "update" ? `有新版本 · ${formatVersion(item.remote?.version)}` : item.statusText;
   const renderPackage = (item: DisplayPackage) => {
     const progress = downloadFor(item);
     const downloadActive = activeDownload(progress);
-    return <div role="button" tabIndex={0} key={item.directoryPath || `remote-${item.name}`} className={selected?.directoryPath === item.directoryPath && selected?.name === item.name ? "option-package-row selected-row" : "option-package-row"} onClick={() => setSelection({ name: item.name, directoryPath: item.directoryPath })} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") setSelection({ name: item.name, directoryPath: item.directoryPath }); }}><span className={item.remoteOnly ? "option-package-mark missing" : item.remoteState === "update" ? "option-package-mark update" : item.isLoaded ? "option-package-mark loaded" : item.isValid ? "option-package-mark" : "option-package-mark invalid"} aria-hidden="true"/><span className="option-package-copy"><b>{item.name}</b><small>{item.remoteOnly ? `远程版本 ${item.version} · ${formatSize(item.size)}` : `${item.version} · ${formatSize(item.size)} · ${item.fileCount.toLocaleString()} 个文件`}</small>{progress && <span className={`option-row-download ${progress.phase === "error" ? "error" : ""}`} role={progress.phase === "error" ? "alert" : "status"}><span>{progress.message || phaseLabel(progress.phase)}</span><span>{progress.percent.toFixed(0)}% · {formatRate(progress.speed)}</span><i><b style={{ width: `${Math.max(0, Math.min(100, progress.percent))}%` }}/></i>{downloadActive && <button type="button" onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }} onClick={event => { event.preventDefault(); event.stopPropagation(); cancelDownload(progress.downloadId); }}>取消</button>}</span>}</span><em className={item.remoteOnly ? "option-status missing" : item.remoteState === "update" ? "option-status update" : item.isLoaded ? "option-status loaded" : item.isValid ? "option-status" : "option-status invalid"}>{statusFor(item)}</em>{item.remote && (item.remoteOnly || item.remoteState === "update") ? <button type="button" className="option-download-row-button" aria-label={`下载 ${item.name}`} disabled={downloadActive || progress?.phase === "completed"} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }} onClick={event => { event.preventDefault(); event.stopPropagation(); startDownload(item); }}><DownloadIcon/><span>下载</span></button> : <span className="option-delete-placeholder" aria-hidden="true"/>}{item.remoteOnly ? <span className="option-delete-placeholder" aria-hidden="true"/> : <button type="button" className="option-delete-button" aria-label={`删除 ${item.name}`} disabled={deleting === item.directoryPath} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }} onClick={event => { event.preventDefault(); event.stopPropagation(); void remove(item); }}><TrashIcon/></button>}</div>;
+    return <div role="button" tabIndex={0} key={item.directoryPath || `remote-${item.name}`} className={selected?.directoryPath === item.directoryPath && selected?.name === item.name ? "option-package-row selected-row" : "option-package-row"} onClick={() => setSelection({ name: item.name, directoryPath: item.directoryPath })} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") setSelection({ name: item.name, directoryPath: item.directoryPath }); }}><span className={item.remoteOnly ? "option-package-mark missing" : item.remoteState === "update" ? "option-package-mark update" : item.isLoaded ? "option-package-mark loaded" : item.isValid ? "option-package-mark" : "option-package-mark invalid"} aria-hidden="true"/><span className="option-package-copy"><b>{item.name}</b><small>{item.remoteOnly ? `远程版本 ${item.version} · ${formatSize(item.size)}` : `${item.version} · ${formatSize(item.size)} · ${item.fileCount.toLocaleString()} 个文件`}</small>{progress && <span className={`option-row-download ${progress.phase === "error" ? "error" : ""}`} role={progress.phase === "error" ? "alert" : "status"}><span>{progress.message || phaseLabel(progress.phase)}</span><span>{progress.percent.toFixed(0)}% · {formatRate(progress.speed)}</span><i><b style={{ width: `${Math.max(0, Math.min(100, progress.percent))}%` }}/></i>{downloadActive && <button type="button" disabled={progress.phase === "cancelling"} aria-label={`取消下载 ${item.name}`} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }} onClick={event => { event.preventDefault(); event.stopPropagation(); cancelDownload(progress.downloadId); }}>{progress.phase === "cancelling" ? "正在取消…" : "取消"}</button>}</span>}</span><em className={item.remoteOnly ? "option-status missing" : item.remoteState === "update" ? "option-status update" : item.isLoaded ? "option-status loaded" : item.isValid ? "option-status" : "option-status invalid"}>{statusFor(item)}</em>{item.remote && (item.remoteOnly || item.remoteState === "update") ? <button type="button" className="option-download-row-button" aria-label={`下载 ${item.name}`} disabled={downloadActive || progress?.phase === "completed"} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }} onClick={event => { event.preventDefault(); event.stopPropagation(); startDownload(item); }}><DownloadIcon/><span>下载</span></button> : <span className="option-delete-placeholder" aria-hidden="true"/>}{item.remoteOnly ? <span className="option-delete-placeholder" aria-hidden="true"/> : <button type="button" className="option-delete-button" aria-label={`删除 ${item.name}`} disabled={deleting === item.directoryPath} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }} onClick={event => { event.preventDefault(); event.stopPropagation(); void remove(item); }}><TrashIcon/></button>}</div>;
   };
   const category = (id: PackageFilter, label: string, count: number) => <button type="button" role="tab" aria-selected={filter === id} className={filter === id ? "option-category active" : "option-category"} onClick={() => setFilter(id)}><span>{label}</span><b>{count}</b></button>;
   const selectedStatus = selected ? statusFor(selected) : "";
@@ -279,7 +294,7 @@ export function OptionPackagesPage({ root, initialManifest, initialDirectory, ac
     <div className="page-title"><div><h1>更新包管理</h1><p>同时识别 option 与 mu3_Data/StreamingAssets/GameData 中的更新包。</p></div><div className="option-page-actions"><button type="button" onClick={() => void checkUpdates()} disabled={!root || !directory || manifestLoading || batchDownloading}><span aria-hidden="true">⌁</span>{manifestLoading ? "连接中…" : "检查更新"}</button><button type="button" onClick={() => void openOption()} disabled={!root || batchDownloading}><span aria-hidden="true">□</span>打开文件夹</button><button type="button" className="primary" onClick={() => void refresh()} disabled={!root || loading || batchDownloading}><span aria-hidden="true">↻</span>{loading ? "读取中…" : "刷新"}</button></div></div>
     {(manifestError || Object.values(downloads).some(item => item.phase === "error")) && <GithubSourceHelp/>}
     {(updateMessage || manifestError) && <div className={manifestError ? "option-placeholder-notice error" : "option-placeholder-notice"} role={manifestError ? "alert" : "status"}><span aria-hidden="true">{manifestError ? "!" : "i"}</span><span>{manifestError || updateMessage}</span><button type="button" aria-label="关闭提示" onClick={() => { setUpdateMessage(""); setManifestError(""); }}>×</button></div>}
-    {!root ? <div className="surface option-state"><b>尚未选择游戏目录</b><span>先在首页选择游戏目录，才能读取 option 文件夹。</span></div> : error ? <div className="surface option-state error-state"><b>读取失败</b><span>{error}</span><button type="button" onClick={() => void refresh()}>重试</button></div> : !directory ? <div className="surface option-state"><b>正在读取 option 文件夹…</b><span>正在计算更新包文件数量与大小。</span></div> : !directory.exists ? <div className="surface option-state"><b>未找到更新包目录</b><span>未找到 option 或 GameData 目录，请检查所选游戏目录。</span><code>{directory.directoryPath}</code></div> : <>
+    {!root ? <div className="surface option-state"><b>尚未选择游戏目录</b><span>先在首页选择游戏目录，才能读取 option 文件夹。</span></div> : error ? <div className="surface option-state error-state"><b>读取失败</b><span>{error}</span><button type="button" onClick={() => void refresh()}>重试</button></div> : !directory ? <LoadingSkeleton kind="packages" label="正在读取更新包目录与文件信息…"/> : !directory.exists ? <div className="surface option-state"><b>未找到更新包目录</b><span>未找到 option 或 GameData 目录，请检查所选游戏目录。</span><code>{directory.directoryPath}</code></div> : <>
       <div className="option-directory-summary surface"><div><small>更新包目录 · Option / GameData</small><code title={(directory.directoryPaths ?? [directory.directoryPath]).join("\n")}>{(directory.directoryPaths ?? [directory.directoryPath]).join(" · ")}</code></div><div className="option-summary-stat"><b>{directory.packages.length}</b><span>个目录</span></div><div className="option-summary-stat"><b>{directory.totalFiles.toLocaleString()}</b><span>个文件</span></div><div className="option-summary-stat"><b>{formatSize(directory.totalSize)}</b><span>总大小</span></div>{invalidCount > 0 && <span className="option-warning"><span aria-hidden="true">!</span>{invalidCount} 个目录需要检查</span>}</div>
   <div className="two-pane option-package-pane"><article className="surface option-package-list"><div className="option-list-toolbar"><div className="option-category-tabs" role="tablist" aria-label="更新包分类">{category("all", "全部更新包", packageCount + missingPackages.length)}{category("installed", "本机已安装", packageCount)}{category("missing", "未下载", missingPackages.length)}</div><span>{manifest ? `${packages.length} / ${filter === "installed" ? packageCount : packageCount + missingPackages.length}` : `${packages.length} 个本地目录`}</span><button type="button" className="option-batch-download primary" onClick={() => void downloadAllMissing()} disabled={!root || !directory || manifestLoading || batchDownloading}>{batchDownloading ? "批量下载中…" : "一键下载"}</button></div><div className="scroll">{loading ? <div className="option-list-message">正在刷新…</div> : packages.length ? packages.map(renderPackage) : <div className="option-list-message">{filter === "missing" ? (manifest ? "暂无未下载更新包。" : "点击检查更新读取 GitHub 清单。") : directory.packages.length ? "没有符合条件的更新包。" : "option 文件夹为空。"}</div>}</div></article><article className="surface option-package-inspector">{selected ? <>{selected.remoteOnly ? <><div className="option-inspector-heading"><span className="option-large-mark missing">↓</span><div><h2>{selected.name}</h2><p>{selectedStatus} · 远程版本 {selected.version}</p></div></div><dl className="option-meta"><div><dt>发布资产</dt><dd title={selected.remote?.asset}>{selected.remote?.asset}</dd></div><div><dt>下载大小</dt><dd>{formatSize(selected.size)}</dd></div><div><dt>SHA-256</dt><dd title={selected.remote?.sha256}>{selected.remote?.sha256 || "—"}</dd></div><div><dt>Release</dt><dd>{manifest?.release || "—"}</dd></div></dl><div className="option-inspector-note"><span>点击从GitHub拉取更新包。</span></div></> : <><div className="option-inspector-heading"><span className={selected.isLoaded ? "option-large-mark loaded" : selected.isValid ? "option-large-mark" : "option-large-mark invalid"}>{selected.isLoaded ? <CheckIcon/> : selected.isValid ? "A" : "!"}</span><div><h2>{selected.name}</h2><p>{selectedStatus} · 版本 {selected.version}</p></div></div><dl className="option-meta"><div><dt>目录路径</dt><dd title={selected.directoryPath}>{selected.directoryPath}</dd></div><div><dt>文件数量</dt><dd>{selected.fileCount.toLocaleString()}</dd></div><div><dt>占用空间</dt><dd>{formatSize(selected.size)}</dd></div><div><dt>最后修改</dt><dd>{formatDate(selected.lastWriteTime)}</dd></div>{selected.remote && <div><dt>远程版本</dt><dd>{formatVersion(selected.remote.version)}</dd></div>}</dl>{!selected.isValid && <div className="option-inspector-note"><b>这个目录不会被扫描器加载</b><span>请确认目录名为 Axxx，并且包含可识别的 DataConfig.xml 版本信息。</span></div>}{selected.remoteState === "update" && <div className="option-inspector-note"><b>发现可用更新</b><span>远程清单版本为 {formatVersion(selected.remote?.version)}，当前目录为 {selected.version}。</span></div>}<button type="button" onClick={() => void openOption(selected.directoryPath)}><span aria-hidden="true">□</span>在文件夹中查看</button></>}</> : <div className="option-inspector-empty"><b>选择一个更新包</b><span>从列表选择目录以查看详细信息。</span></div>}</article></div>
     </>}

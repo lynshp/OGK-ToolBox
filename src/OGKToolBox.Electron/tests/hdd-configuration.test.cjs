@@ -11,13 +11,13 @@ const code = ts.transpileModule(source + '\nexport { saveSegatools };', { compil
 } }).outputText;
 const missing = (section, key) => ({ section, key, value: '', lineNumber: 0,
   locator: `${section}:${key}`, isPresent: false });
-function load(entries, { exists = true, values = [], canSave = true } = {}) {
+function load(entries, { exists = true, readError = null, values = [], canSave = true } = {}) {
   const previews = [], saves = [], events = [], exports = {};
   let cursor = 0;
   const window = {
     dispatchEvent: event => events.push(event.type),
     ogk: {
-      inspectConfiguration: async () => ({ files: [{ kind: 'SegaTools', exists, contentHash: 'current', entries }] }),
+      inspectConfiguration: async () => ({ files: [{ kind: 'SegaTools', exists, readError, contentHash: 'current', entries }] }),
       previewConfiguration: async request => {
         previews.push(request);
         return { canSave, token: 'ticket', validationErrors: canSave ? [] : ['文件已被其他程序修改，请重新读取后再编辑。'] };
@@ -102,6 +102,15 @@ test('a missing ini explains how to recover without attempting a write', async (
 test('a rejected preview keeps the file unchanged and reports its validation error', async () => {
   const h = load([missing('unity', 'enable')], { canSave: false });
   await assert.rejects(h.exports.saveSegatools('C:\\fixture', [{ section: 'unity', key: 'enable', value: '1' }]), /其他程序修改/);
+  assert.equal(h.saves.length, 0);
+  assert.deepEqual(h.events, []);
+});
+
+test('an unreadable ini reports the backend reason without previewing or saving even stale entries', async () => {
+  const readError = '无法读取 segatools.ini（C:\\fixture\\segatools.ini）：访问被拒绝，请检查权限后重试。';
+  const h = load([missing('unity', 'enable')], { readError });
+  await assert.rejects(h.exports.saveSegatools('C:\\fixture', [{ section: 'unity', key: 'enable', value: '1' }]), { message: readError });
+  assert.equal(h.previews.length, 0);
   assert.equal(h.saves.length, 0);
   assert.deepEqual(h.events, []);
 });

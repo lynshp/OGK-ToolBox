@@ -303,6 +303,9 @@ if (!process.versions.electron) {
       assert.equal(text.filter(value => /Starlight|星咲|After the Rain|長い曲名/.test(value)).length, 60,
         `${label}: only old 50/new 10 song names drawn, including rows outside the viewport`);
       const platinumText = data.text.filter(entry => entry.x >= 2170 && entry.y >= 292 && entry.y < 1944).map(entry => entry.text);
+      assert.equal(text.includes('FC'), false, `${label}: exported image omits FC`);
+      assert.equal(text.includes('FB'), true, `${label}: exported image retains FB`);
+      assert.equal(text.includes('AB'), true, `${label}: exported image retains AB`);
       assert.equal(platinumText.some(value => /Starlight|星咲|After the Rain|長い曲名|BASIC|ADVANCED|EXPERT|MASTER|LUNATIC|技术|Rating|FC|FB|AB|SSS?|星星/.test(value)), false,
         `${label}: platinum cards contain no song, difficulty text, tech score, grade, achievement or redundant star label`);
       assert.equal(platinumText.filter(value => value === '白金分').length, 50, `${label}: all 50 platinum scores have labels`);
@@ -328,6 +331,10 @@ if (!process.versions.electron) {
       await wait(`document.querySelector('[data-player-data-intro-dismiss]')`);await press('[data-player-data-intro-dismiss]');await wait(`!document.querySelector('[data-player-data-intro]')`);
       await wait(`document.querySelectorAll('.player-best-list > li').length === 110`);
       assert.deepEqual(await run(`Array.from(document.querySelectorAll('.player-best-list')).map(list => list.children.length)`), [50, 10, 50]);
+      assert.equal(await run(`Array.from(document.querySelectorAll('.player-best-achievements')).every(e=>!e.querySelector('[aria-label="All Break 已达成"]')||!e.querySelector('[aria-label="Full Combo 已达成"]'))`), true, 'AB suppresses FC in every preview card');
+      assert.equal(await run(`document.querySelectorAll('.player-best-achievements [aria-label="Full Combo 已达成"]').length>0&&document.querySelectorAll('.player-best-achievements [aria-label="All Break 已达成"]').length>0`), true, 'preview retains FC and AB on their respective charts');
+      assert.equal(await run(`document.querySelectorAll('.player-best-grade,.player-best-achievements .score-achievement-medal').length`), 0, 'compact cards use simple achievement labels and omit technical grades');
+      assert.equal(await run(`Array.from(document.querySelectorAll('.player-best-achievements')).every(e=>e.parentElement.matches('.player-best-meta')&&e.previousElementSibling.matches('.score-difficulty')&&e.parentElement.previousElementSibling.matches('.player-best-song'))`), true, 'achievement labels share the difficulty row below the song name');
 
       if (process.env.OGK_FOCUS_PERF_LABEL) {
         await measureScrollPerformance(process.env.OGK_FOCUS_PERF_LABEL.replace(/[^a-z0-9-]/gi, '_'));

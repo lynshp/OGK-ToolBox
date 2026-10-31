@@ -107,7 +107,8 @@ export class ControllerModuleManager implements ControllerBackend {
       brightness: controllerInteger(request?.brightness, 0, 255, "brightness"),
       groundR: controllerInteger(request?.groundR, 0, 255, "groundR"), groundG: controllerInteger(request?.groundG, 0, 255, "groundG"), groundB: controllerInteger(request?.groundB, 0, 255, "groundB"),
       sideR: controllerInteger(request?.sideR, 0, 255, "sideR"), sideG: controllerInteger(request?.sideG, 0, 255, "sideG"), sideB: controllerInteger(request?.sideB, 0, 255, "sideB"),
-      cabPreset: controllerInteger(request?.cabPreset, 0, 255, "cabPreset"), cabGameMapping: controllerBoolean(request?.cabGameMapping, "cabGameMapping")
+      cabPreset: controllerInteger(request?.cabPreset, 0, 3, "cabPreset"), cabGameMapping: controllerBoolean(request?.cabGameMapping, "cabGameMapping"),
+      ...(request?.cabReactive === undefined ? {} : { cabReactive: controllerBoolean(request.cabReactive, "cabReactive") })
     });
   }
   async setHall(request: HallRequest) {
@@ -128,6 +129,24 @@ export class ControllerModuleManager implements ControllerBackend {
   }
   async leverCalibration(action: string) { return this.command<ControllerCommandResult>("/api/v1/commands/lever-calibration", { action: controllerString(action, "action") }); }
   async bootloader() { return this.command<ControllerCommandResult>("/api/v1/commands/bootloader"); }
+  async mappingStart(restoreDefaults = false) {
+    return this.mappingCommand("mapping-start", { restoreDefaults: controllerBoolean(restoreDefaults, "restoreDefaults") });
+  }
+  async mappingTarget(sessionId: string, usage: number, pressed: boolean) {
+    if (!Number.isInteger(usage) || !((usage >= 0x04 && usage <= 0x73) || (usage >= 0xe0 && usage <= 0xe7) || (usage >= 0xf0 && usage <= 0xf4)))
+      throw new Error("控制器映射 usage 无效。");
+    return this.mappingCommand("mapping-target", { sessionId: controllerString(sessionId, "sessionId"), usage, pressed: controllerBoolean(pressed, "pressed") });
+  }
+  async mappingFinish(sessionId: string) { return this.mappingCommand("mapping-finish", { sessionId: controllerString(sessionId, "sessionId") }); }
+  async mappingCancel(sessionId: string) { return this.mappingCommand("mapping-cancel", { sessionId: controllerString(sessionId, "sessionId") }); }
+  async mappingRenew(sessionId: string) { return this.mappingCommand("mapping-renew", { sessionId: controllerString(sessionId, "sessionId") }); }
+  private async mappingCommand(name: string, body: Record<string, unknown>): Promise<ControllerCommandResult> {
+    const snapshot = this.getSnapshot();
+    if (this.stopping || this.status.state !== "ready" || !snapshot?.capabilities.keyMapping ||
+      (name !== "mapping-start" && snapshot.keyMapping?.sessionId !== body.sessionId))
+      return { commandId: randomUUID(), status: "Rejected", message: "映射会话已失效或当前控制器不支持按键映射。", snapshot: snapshot ?? emptyControllerSnapshot() };
+    return this.command<ControllerCommandResult>(`/api/v1/commands/${name}`, body, false);
+  }
 
   async execute(command: ControllerCommand): Promise<ControllerCommandResult> {
     switch (command.name) {
@@ -140,6 +159,11 @@ export class ControllerModuleManager implements ControllerBackend {
       case "brightness": return this.setBrightness(command.brightness);
       case "custom-color": return this.setCustomColor(command.red, command.green, command.blue);
       case "pico-lighting": return this.setPicoLighting(command.request);
+      case "mapping-start": return this.mappingStart(command.restoreDefaults);
+      case "mapping-target": return this.mappingTarget(command.sessionId, command.usage, command.pressed);
+      case "mapping-finish": return this.mappingFinish(command.sessionId);
+      case "mapping-cancel": return this.mappingCancel(command.sessionId);
+      case "mapping-renew": return this.mappingRenew(command.sessionId);
       case "hall": return this.setHall(command.request);
       case "lever": return this.setLever(command.request);
       case "hall-calibration": return this.hallCalibration(command.action);
@@ -262,11 +286,14 @@ export class ControllerModuleManager implements ControllerBackend {
   private async terminateChild(child: import("node:child_process").ChildProcessWithoutNullStreams,
     address?: string): Promise<void> {
     if (child.exitCode !== null) return;
+    // Host may need 5 s readback + 3 s resume cleanup after a submitted mapping.
+    const phase = this.snapshot?.keyMapping?.phase;
+    const exitGrace = phase && phase !== "Idle" ? 9500 : 1000;
     if (address) {
       await this.requestTo(address, "/api/v1/commands/release-all", { method: "POST" }, requestTimeouts.release).catch(() => undefined);
       await this.requestTo(address, "/api/v1/commands/shutdown", { method: "POST" }, requestTimeouts.shutdown).catch(() => undefined);
     }
-    await waitForExit(child, 1000);
+    await waitForExit(child, exitGrace);
     if (child.exitCode === null) {
       if (process.platform === "win32" && child.pid) {
         await new Promise<void>(resolve => {
@@ -308,8 +335,8 @@ export class ControllerModuleManager implements ControllerBackend {
     this.restartTimer = undefined;
   }
 
-  private async command<T>(endpoint: string, body?: unknown): Promise<T> {
-    await this.start();
+  private async command<T>(endpoint: string, body?: unknown, startIfNeeded = true): Promise<T> {
+    if (startIfNeeded) await this.start();
     const init: RequestInit = { method: "POST" };
     if (body !== undefined) { init.body = JSON.stringify(body); init.headers = { "Content-Type": "application/json" }; }
     const child = this.child;

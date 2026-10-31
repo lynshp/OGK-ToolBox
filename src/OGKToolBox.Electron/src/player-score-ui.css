@@ -12,6 +12,8 @@
 .score-achievements{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .score-achievements>span{border-radius:4px;padding:2px 4px;font-size:10px;font-weight:700;background:#eaf0f5;color:#536174}
 .dark .score-achievements>span{background:#2c3949;color:#c8d3df}
+.score-achievements>span.score-achievement-medal{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;box-sizing:border-box;width:36px;height:36px;padding:0;border:2px solid #196363;border-radius:50%;background:#ffed9c;color:#196363;font-family:Arial,sans-serif;font-size:13px;line-height:1;font-weight:800;text-align:center;letter-spacing:0}
+.score-achievements.is-compact>span.score-achievement-medal{width:28px;height:28px;font-size:10px}
 .score-achievements>span.is-empty{padding:0;background:transparent;color:#697789;font-weight:400}
 .dark .score-achievements>span.is-empty{color:#9eabb9}
 .player-save-feedback{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid #bcdfcf;border-radius:8px;background:#f0f8f4;color:#136c50;font-size:12px;line-height:1.6;overflow-wrap:anywhere}

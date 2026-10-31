@@ -35,7 +35,7 @@ public sealed class GameConfigurationInspectorTests
         var snapshot = await new GameConfigurationInspector().InspectAsync(
             new GameInstallation(temp.Path), cancellationToken);
 
-        Assert.Equal(6, snapshot.Files.Count);
+        Assert.Equal(3, snapshot.Files.Count);
         var segaTools = Assert.Single(snapshot.Files, file => file.Kind == GameConfigurationFileKind.SegaTools);
         var identifier = Assert.Single(segaTools.Entries, entry => entry.Key == "id");
         Assert.True(identifier.IsKnown);
@@ -60,26 +60,89 @@ public sealed class GameConfigurationInspectorTests
             && mod.NameText == "移除投币和更改 GP");
     }
 
-    [Fact]
-    public async Task FlattensAmDaemonJsonFilesIntoTypedPaths()
+    [Theory]
+    [InlineData("config_client.json", "bom")]
+    [InlineData("config_common.json", "bom")]
+    [InlineData("config_server.json", "bom")]
+    [InlineData("config_client.json", "utf16")]
+    [InlineData("config_common.json", "empty")]
+    [InlineData("config_server.json", "invalid")]
+    [InlineData("config_common.json", "valid")]
+    public async Task IgnoresAmDaemonJsonWithoutReadingOrChangingIt(string fileName, string format)
     {
         using var temp = new TempDirectory();
         var token = TestContext.Current.CancellationToken;
-        await File.WriteAllTextAsync(Path.Combine(temp.Path, "config_common.json"),
-            "{\r\n  \"network\": { \"enable\": true, \"port\": 80 },\r\n  \"input\": { \"players\": [1, 2] }\r\n}", token);
+        byte[] bytes = format switch
+        {
+            "bom" => Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("{}")).ToArray(),
+            "utf16" => Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes("{}")).ToArray(),
+            "empty" => [],
+            "invalid" => Encoding.UTF8.GetBytes("{invalid"),
+            _ => Encoding.UTF8.GetBytes("{\"network\":true}")
+        };
+        var jsonPath = Path.Combine(temp.Path, fileName);
+        await File.WriteAllBytesAsync(jsonPath, bytes, token);
+        await File.WriteAllTextAsync(Path.Combine(temp.Path, "segatools.ini"), "[dns]\ndefault=example.invalid\n", token);
+        Directory.CreateDirectory(Path.Combine(temp.Path, "BepInEx", "plugins"));
+        await File.WriteAllBytesAsync(Path.Combine(temp.Path, "BepInEx", "plugins", "Example.dll"), [0, 1, 2], token);
 
-        var snapshot = await new GameConfigurationInspector().InspectAsync(
-            new GameInstallation(temp.Path), token);
+        var snapshot = await new GameConfigurationInspector().InspectAsync(new GameInstallation(temp.Path), token);
 
-        var common = Assert.Single(snapshot.Files, file => file.Kind == GameConfigurationFileKind.ConfigCommon);
-        Assert.True(common.Exists);
-        Assert.Equal("CRLF", common.NewLineName);
-        Assert.Contains(common.Entries, entry => entry.Locator == "/network/enable"
-            && entry.ValueKind == ConfigurationValueKind.Boolean && entry.Value == "true");
-        Assert.Contains(common.Entries, entry => entry.Locator == "/network/port"
-            && entry.ValueKind == ConfigurationValueKind.Integer && entry.Value == "80");
-        Assert.Contains(common.Entries, entry => entry.Locator == "/input/players"
-            && entry.Value == "[1, 2]");
+        Assert.Equal(3, snapshot.Files.Count);
+        var segaTools = Assert.Single(snapshot.Files, file => file.Kind == GameConfigurationFileKind.SegaTools);
+        Assert.Contains(segaTools.Entries, entry => entry.Key == "default" && entry.Value == "example.invalid");
+        Assert.Null(segaTools.ReadError);
+        Assert.Single(snapshot.Mods);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(jsonPath, token));
+    }
+
+    [Theory]
+    [InlineData("segatools.ini", GameConfigurationFileKind.SegaTools)]
+    [InlineData("mu3.ini", GameConfigurationFileKind.Mu3)]
+    [InlineData("BepInEx/config/BepInEx.cfg", GameConfigurationFileKind.BepInEx)]
+    public async Task ReportsUnreadableFileWithoutLosingOtherConfigurationAndRecoversOnRetry(
+        string relativePath, GameConfigurationFileKind blockedKind)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(Path.Combine(temp.Path, "BepInEx", "config"));
+        foreach (var name in new[] { "segatools.ini", "mu3.ini", "BepInEx/config/BepInEx.cfg" })
+            await File.WriteAllTextAsync(Path.Combine(temp.Path, name), "[custom]\nvalue=keep\n", token);
+        var blockedPath = Path.GetFullPath(Path.Combine(temp.Path, relativePath));
+        var inspector = new GameConfigurationInspector();
+        using (var locked = new FileStream(blockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var snapshot = await inspector.InspectAsync(new GameInstallation(temp.Path), token);
+            var failed = Assert.Single(snapshot.Files, file => file.Kind == blockedKind);
+            Assert.True(failed.Exists);
+            Assert.Contains(Path.GetFileName(blockedPath), failed.ReadError);
+            Assert.Equal("读取失败", failed.StatusText);
+            Assert.Empty(failed.Entries);
+            Assert.Empty(failed.ContentHash);
+            Assert.Contains(snapshot.Diagnostics, item => item.Code == "CONFIG_READ_FAILED" && item.SourcePath == blockedPath);
+            Assert.All(snapshot.Files.Where(file => file.Kind != blockedKind), file =>
+            {
+                Assert.Null(file.ReadError);
+                Assert.Contains(file.Entries, entry => entry.Key == "value" && entry.Value == "keep");
+            });
+            Assert.DoesNotContain(snapshot.Diagnostics, item => item.Code == "SEGATOOLS_CONFIG_MISSING");
+        }
+        var recovered = await inspector.InspectAsync(new GameInstallation(temp.Path), token);
+        Assert.All(recovered.Files, file => Assert.Null(file.ReadError));
+        Assert.DoesNotContain(recovered.Diagnostics, item => item.Code == "CONFIG_READ_FAILED");
+    }
+
+    [Fact]
+    public async Task DoesNotOpenAmDaemonJsonEvenWhenItIsExclusivelyLocked()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var jsonPath = Path.Combine(temp.Path, "config_common.json");
+        await File.WriteAllTextAsync(jsonPath, "{}", token);
+        using var locked = new FileStream(jsonPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var snapshot = await new GameConfigurationInspector().InspectAsync(new GameInstallation(temp.Path), token);
+        Assert.Equal(3, snapshot.Files.Count);
+        Assert.DoesNotContain(snapshot.Diagnostics, item => item.Code == "CONFIG_READ_FAILED");
     }
 
     [Fact]

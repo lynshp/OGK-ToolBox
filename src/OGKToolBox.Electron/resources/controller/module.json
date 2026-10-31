@@ -1,15 +1,15 @@
 {
   "moduleId": "ogk-controller",
-  "moduleVersion": "1.1.10",
+  "moduleVersion": "1.2.0",
   "moduleApiVersion": 1,
-  "mu3CoreCommit": "789184cfef319bb0cdea9fdb9d64bac9e4bc5539",
-  "mu3CoreTag": "ogk-controller-v1.1.10",
+  "mu3CoreCommit": "15558ed56f43491b1359579c24a45fd77f51de28",
+  "mu3CoreTag": "ogk-controller-v1.2.0",
   "protocolVersion": 1,
   "supportedFirmware": {
     "pico": ">=0.2.22",
     "leonardo": "legacy"
   },
-  "ogkToolBoxVersion": "1.1.10",
+  "ogkToolBoxVersion": "1.2.0",
   "platform": "win-x64",
   "entryPoint": "OGKToolBox.ControllerHost.exe"
 }

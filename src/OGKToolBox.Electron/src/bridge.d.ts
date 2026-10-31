@@ -115,6 +115,11 @@ export interface OgkBridge {
   controllerSetBrightness(brightness: number): Promise<ControllerCommandResult>;
   controllerSetCustomColor(red: number, green: number, blue: number): Promise<ControllerCommandResult>;
   controllerSetPicoLighting(request: PicoLightingRequest): Promise<ControllerCommandResult>;
+  controllerMappingStart(restoreDefaults?: boolean): Promise<ControllerCommandResult>;
+  controllerMappingTarget(sessionId: string, usage: number, pressed: boolean): Promise<ControllerCommandResult>;
+  controllerMappingFinish(sessionId: string): Promise<ControllerCommandResult>;
+  controllerMappingCancel(sessionId: string): Promise<ControllerCommandResult>;
+  controllerMappingRenew(sessionId: string): Promise<ControllerCommandResult>;
   controllerSetHall(request: HallRequest): Promise<ControllerCommandResult>;
   controllerHallCalibration(action: string): Promise<ControllerCommandResult>;
   controllerHallQuery(): Promise<ControllerCommandResult>;
@@ -222,7 +227,7 @@ export type PackageDownloadRequest = {
   id: string;
   root: string;
 };
-export type PackageDownloadPhase = "downloading" | "verifying" | "extracting" | "installing" | "completed" | "cancelled" | "error";
+export type PackageDownloadPhase = "downloading" | "verifying" | "extracting" | "installing" | "cancelling" | "completed" | "cancelled" | "error";
 export type PackageProgress = {
   downloadId: string;
   kind: PackageDownloadKind;

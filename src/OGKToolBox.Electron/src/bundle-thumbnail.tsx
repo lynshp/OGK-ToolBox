@@ -13,7 +13,7 @@ export function useThumbnail(bundlePath?: string, cache?: ThumbnailCache, enable
   }, [bundlePath, cache?.gameRoot, cache?.kind, enabled]);
   return src;
 }
-export function BundleThumbnail({ bundlePath, alt = "", className = "", fallback = "?", cache, enabled = true }: { bundlePath?: string; alt?: string; className?: string; fallback?: string; cache?: ThumbnailCache; enabled?: boolean }) {
+export function BundleThumbnail({ bundlePath, alt = "", className = "", fallback = "?", cache, enabled = true, initialSrc }: { bundlePath?: string; alt?: string; className?: string; fallback?: string; cache?: ThumbnailCache; enabled?: boolean; initialSrc?: string }) {
   const host = useRef<HTMLSpanElement>(null), [visible, setVisible] = useState(false);
   useEffect(() => {
     const element = host.current;
@@ -22,5 +22,6 @@ export function BundleThumbnail({ bundlePath, alt = "", className = "", fallback
     observer.observe(element); return () => observer.disconnect();
   }, []);
   const src = useThumbnail(bundlePath, cache, enabled && visible);
-  return <span ref={host} className={className}>{src ? <img src={src} alt={alt} loading="eager" decoding="async"/> : <b aria-hidden="true">{fallback}</b>}</span>;
+  const display = src ?? initialSrc;
+  return <span ref={host} className={className}>{display ? <img src={display} alt={alt} loading="eager" decoding="async"/> : <b aria-hidden="true">{fallback}</b>}</span>;
 }

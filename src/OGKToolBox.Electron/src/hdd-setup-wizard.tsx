@@ -35,6 +35,7 @@ function makeEdit(entry: any, change: Change) {
 async function saveSegatools(root: string, changes: Change[]): Promise<void> {
   const configuration = await window.ogk.inspectConfiguration(root);
   const file = (configuration.files ?? []).find((item: any) => item.kind === "SegaTools");
+  if (file?.readError) throw new Error(file.readError);
   if (!file?.exists) throw new Error("未找到 segatools.ini，请返回 Segatools 步骤安装后重试。");
   const edits = changes.map(change => {
     const entry = findEntry(file, change.section, change.key);
@@ -72,6 +73,8 @@ export function HddSetupWizard({ root, snapshot, moduleStatus, onClose, onChange
   const [selectedMu3ioFile, setSelectedMu3ioFile] = useState("");
   const [confirmSegatools, setConfirmSegatools] = useState(false);
   const [confirmIcf, setConfirmIcf] = useState(false);
+  const [initialError, setInitialError] = useState("");
+  const [inspectionAttempt, setInspectionAttempt] = useState(0);
   // Installing the game IO only needs a connected, recognized device. Home's
   // online status also requires input/configuration readback, which can still
   // be pending (or have timed out) on hardware supported by NYAGEKI_IO.
@@ -88,10 +91,13 @@ export function HddSetupWizard({ root, snapshot, moduleStatus, onClose, onChange
 
   useEffect(() => {
     let active = true;
+    setBusy(true); setInspection(null); setInitialError(""); setError(""); setNotice("");
+    setConfirmSegatools(false); setConfirmIcf(false);
     void Promise.all([window.ogk.inspectHddSetup(root), window.ogk.inspectConfiguration(root)]).then(([next, configuration]) => {
       if (!active) return;
-      setInspection(next);
       const file = (configuration.files ?? []).find((item: any) => item.kind === "SegaTools");
+      if (file?.readError) throw new Error(file.readError);
+      setInspection(next);
       const currentServer = String(findEntry(file, "dns", "default")?.value ?? "");
       const knownServer = serverOptions.some(option => option.value === currentServer);
       setServer(currentServer === "aqua.naominet.live" ? "" : knownServer ? currentServer : currentServer ? "custom" : "");
@@ -99,9 +105,9 @@ export function HddSetupWizard({ root, snapshot, moduleStatus, onClose, onChange
       const existingKeychip = String(findEntry(file, "keychip", "id")?.value ?? "");
       setCurrentKeychip(existingKeychip);
       setKeychip(existingKeychip);
-    }).catch(caught => { if (active) setError(caught instanceof Error ? caught.message : "无法检查 HDD 配置。"); }).finally(() => { if (active) setBusy(false); });
+    }).catch(caught => { if (active) setInitialError(caught instanceof Error ? caught.message : "无法检查 HDD 配置。"); }).finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
-  }, [root]);
+  }, [root, inspectionAttempt]);
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true); setError(""); setNotice("");
@@ -192,6 +198,7 @@ export function HddSetupWizard({ root, snapshot, moduleStatus, onClose, onChange
   const heading = useMemo(() => step === "complete" ? "HDD 配置完成" : step === "incomplete" ? "HDD 配置未完成" : steps.find(item => item.id === step)?.label ?? "一键配置 HDD", [step]);
   const content = (() => {
     if (busy && !inspection) return <div className="hdd-loading" role="status"><i /><span>正在检查游戏目录…</span></div>;
+    if (initialError || !inspection) return <><div className="hdd-error" role="alert"><b>初始检查失败，暂不执行安装。</b><p>{initialError || "未能读取检查结果，请重试。"}</p></div><div className="hdd-actions"><button type="button" onClick={onClose}>取消</button><button type="button" className="primary" disabled={busy} onClick={() => setInspectionAttempt(value => value + 1)}>重试检查</button></div></>;
     if (step === "segatools") {
       const installed = Boolean(inspection?.segatools.installed);
       return <><StepState ok={installed}>{installed ? "Segatools 已安装" : `缺少 ${inspection?.segatools.missing.length ?? 0} 项内容`}</StepState>
@@ -226,5 +233,5 @@ export function HddSetupWizard({ root, snapshot, moduleStatus, onClose, onChange
     return <div className="hdd-finish"><span aria-hidden="true">✓</span><h3>配置完成</h3><p>Segatools、数据目录、网络和输入设备已按你的选择完成配置。</p><button type="button" className="primary" onClick={onClose}>完成</button></div>;
   })();
 
-  return createPortal(<div className="hdd-wizard-backdrop" role="presentation"><section className="hdd-wizard" role="dialog" aria-modal="true" aria-labelledby="hdd-wizard-title"><header><div><small>一键配置 HDD</small><h2 id="hdd-wizard-title">{heading}</h2></div><button type="button" aria-label="关闭" onClick={onClose}>×</button></header>{stepIndex >= 0 && <nav aria-label="配置进度">{steps.map((item, index) => <span key={item.id} className={index === stepIndex ? "is-current" : index < stepIndex ? "is-done" : ""}><i>{index < stepIndex ? "✓" : index + 1}</i><b>{item.label}</b></span>)}</nav>}<main aria-busy={busy}>{notice && <div className="hdd-notice" role="status">{notice}</div>}{error && <div className="hdd-error" role="alert">{error}</div>}<div className="hdd-step-content">{content}</div></main></section>{confirmSegatools && <div className="hdd-confirm-backdrop"><section className="confirm-dialog" role="alertdialog" aria-modal="true" aria-label="确认安装 Segatools"><h2>{inspection?.segatools.installed ? "重新安装 Segatools？" : "安装 Segatools？"}</h2><p>将合并复制完整资源包并替换所有同名文件。目标目录中的额外文件会保留。</p><div><button type="button" onClick={() => setConfirmSegatools(false)}>取消</button><button type="button" className="primary" disabled={busy} onClick={installSegatools}>确认覆盖</button></div></section></div>}{confirmIcf && <div className="hdd-confirm-backdrop"><section className="confirm-dialog" role="alertdialog" aria-modal="true" aria-label="确认重新安装 ICF"><h2>重新安装 ICF？</h2><p>现有 ICF1 和 ICF2 将被内置版本覆盖。</p><div><button type="button" onClick={() => setConfirmIcf(false)}>取消</button><button type="button" className="primary" disabled={busy} onClick={() => installIcf(true)}>确认覆盖</button></div></section></div>}</div>, document.body);
+  return createPortal(<div className="hdd-wizard-backdrop" role="presentation"><section className="hdd-wizard" role="dialog" aria-modal="true" aria-labelledby="hdd-wizard-title"><header><div><small>一键配置 HDD</small><h2 id="hdd-wizard-title">{heading}</h2></div><button type="button" aria-label="关闭" onClick={onClose}>×</button></header>{stepIndex >= 0 && <nav aria-label="配置进度">{steps.map((item, index) => <span key={item.id} className={index === stepIndex ? "is-current" : index < stepIndex ? "is-done" : ""}><i>{index < stepIndex ? "✓" : index + 1}</i><b>{item.label}</b></span>)}</nav>}<main aria-busy={busy}>{notice && <div className="hdd-notice" role="status">{notice}</div>}{error && <div className="hdd-error" role="alert">{error}</div>}<div key={step} className="hdd-step-content">{content}</div></main></section>{confirmSegatools && <div className="hdd-confirm-backdrop"><section className="confirm-dialog" role="alertdialog" aria-modal="true" aria-label="确认安装 Segatools"><h2>{inspection?.segatools.installed ? "重新安装 Segatools？" : "安装 Segatools？"}</h2><p>将合并复制完整资源包并替换所有同名文件。目标目录中的额外文件会保留。</p><div><button type="button" onClick={() => setConfirmSegatools(false)}>取消</button><button type="button" className="primary" disabled={busy} onClick={installSegatools}>确认覆盖</button></div></section></div>}{confirmIcf && <div className="hdd-confirm-backdrop"><section className="confirm-dialog" role="alertdialog" aria-modal="true" aria-label="确认重新安装 ICF"><h2>重新安装 ICF？</h2><p>现有 ICF1 和 ICF2 将被内置版本覆盖。</p><div><button type="button" onClick={() => setConfirmIcf(false)}>取消</button><button type="button" className="primary" disabled={busy} onClick={() => installIcf(true)}>确认覆盖</button></div></section></div>}</div>, document.body);
 }

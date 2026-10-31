@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "moduleVersion": "1.1.10",
+  "moduleVersion": "1.2.0",
   "platform": "win-x64",
   "files": {
-    "OGKToolBox.ControllerHost.exe": "2d5de80039aba8585fba360b1929c819bdc4212ab03c562cc139a359e5278bf1",
-    "module.json": "85b3ee2d649ab009b171b6a4d058acc545164d35a893dd2ea67ff20958c1cc95"
+    "OGKToolBox.ControllerHost.exe": "ceada6ecfaa1aba3984a4b38795c884def90397da5b59fa57b56f52fc1d832fc",
+    "module.json": "2a623537e5e9fbe870953d70deb1432cd9e3e8d6eb20d0dcf4ebe5f3da9683ff"
   }
 }

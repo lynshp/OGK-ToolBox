@@ -68,6 +68,8 @@ function harness(overrides = {}) {
     if (name === 'react') return react;
     if (name === 'react/jsx-runtime') return { jsx: (type, props, key) => ({ type, props, key }), jsxs: (type, props, key) => ({ type, props, key }), Fragment: 'fragment' };
     if (name === './github-source-help') return { GithubSourceHelp() {} };
+    if (name === './loading-skeleton') return { LoadingSkeleton: 'loading-skeleton' };
+    if (name === './page-loading') return { usePageLoading() {} };
     return require(name);
   } });
   const render = () => {
@@ -304,4 +306,51 @@ test('equal package IDs in Option and GameData remain separately selectable with
   assert.match(text(inspector(h)), /版本 1\.2\.0/);
   assert.match(text(inspector(h)), /文件数量33/);
   h.unmount();
+});
+
+for (const phase of ['downloading', 'verifying', 'extracting', 'installing']) {
+  test(`Option cancel responds immediately during ${phase}, ignores late progress and permits retry after confirmation`, async () => {
+    const h = harness(); await settleInitial(h);
+    click(button(h, '下载 A002')); h.tree;
+    const job = h.jobs[0]; h.emit(progress(job, phase));
+    const cancel = button(h, '取消下载 A002'); click(cancel); click(cancel);
+    assert.equal(button(h, '取消下载 A002').props.disabled, true);
+    assert.match(text(row(h, 'A002')), /正在取消/);
+    assert.deepEqual(h.cancellations, [job.request.downloadId]);
+    h.emit(progress(job, 'downloading'));
+    h.setProps({ activeDownloads: [progress(job, 'extracting')] });
+    assert.equal(button(h, '取消下载 A002').props.disabled, true);
+    assert.equal(button(h, '下载 A002').props.disabled, true);
+    job.reject(new Error('下载已取消。')); await h.flush();
+    assert.equal(byClass(row(h, 'A002'), 'option-row-download'), undefined);
+    h.setProps({ activeDownloads: [progress(job, 'downloading')] });
+    h.emit(progress(job, 'installing'));
+    assert.equal(byClass(row(h, 'A002'), 'option-row-download'), undefined);
+    assert.equal(button(h, '下载 A002').props.disabled, false);
+    assert.equal(rowStatus(h, 'A002'), '未下载');
+    h.unmount();
+  });
+}
+
+test('Option cancel racing a committed installation displays its real completion', async () => {
+  const h = harness(); await settleInitial(h);
+  click(button(h, '下载 A002')); h.tree;
+  click(button(h, '取消下载 A002'));
+  h.emit(progress(h.jobs[0], 'completed')); h.jobs[0].resolve({}); await h.flush();
+  h.reads.at(-1).resolve(directory(rootA, ['A001', 'A002'])); await h.flush();
+  assert.equal(rowStatus(h, 'A002'), '已加载');
+  assert.equal(byClass(row(h, 'A002'), 'option-row-download'), undefined);
+  h.unmount();
+});
+
+test('initial directory read uses a skeleton, failure offers retry and an empty success is not loading', async () => {
+  const page = harness({ initialDirectory: null });
+  assert.equal(all(page.tree, node => node.type === 'loading-skeleton').length, 1);
+  page.reads[0].reject(new Error('anonymous read failure')); await page.flush();
+  assert.equal(all(page.tree, node => node.type === 'loading-skeleton').length, 0);
+  click(find(page.tree, node => node.type === 'button' && text(node) === '重试'));
+  assert.equal(all(page.tree, node => node.type === 'loading-skeleton').length, 1);
+  page.reads[1].resolve(directory(rootA, [])); await page.flush();
+  assert.equal(all(page.tree, node => node.type === 'loading-skeleton').length, 0);
+  page.unmount();
 });

@@ -26,6 +26,7 @@ function load(bridge = {}, hooks = {}) {
     require(name) {
       if (name.endsWith('.css')) return {};
       if (name === './pencil-icons') return new Proxy({}, { get: () => () => null });
+      if (name === './controller-mapping' || name === './controller-mapping-ui') return require('./fixtures/controller-renderer-loader.cjs').loadRenderer(name.slice(2) + (name.endsWith('-ui') ? '.tsx' : '.ts'));
       if (name === 'react') return { ...React,
         useState(initial) { return [typeof initial === 'function' ? initial() : initial, value => stateChanges.push(value)]; },
         useRef: initial => ({ current: initial }), useCallback: callback => callback,

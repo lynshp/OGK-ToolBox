@@ -1,0 +1,156 @@
+const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict');
+const output=path.resolve(__dirname,'../../../artifacts/player-game-card-review');
+if(!process.versions.electron){
+  const env={...process.env,OGK_RATING_UI_TEST:'1'};delete env.ELECTRON_RUN_AS_NODE;
+  const child=require('node:child_process').spawn(require('electron'),[__filename],{env,stdio:'inherit',windowsHide:true});
+  child.on('error',e=>{console.error(e);process.exitCode=1;});child.on('exit',n=>process.exitCode=n??1);
+}else{
+  const {app,BrowserWindow}=require('electron');fs.mkdirSync(output,{recursive:true});
+  const profile=path.join(output,'profile-'+Date.now());fs.mkdirSync(profile);const preload=path.join(profile,'game-card.preload.cjs');
+  fs.writeFileSync(preload,`
+    require(${JSON.stringify(path.join(__dirname,'player-saves.preload.cjs'))});
+    if(!localStorage.getItem('ogk-player-best-card-style'))localStorage.setItem('ogk-player-best-card-style','compact');localStorage.setItem('ogk-player-data-notice-dismissed:v1','true');
+    const probe=window.__gameCardTest={transitions:[],reveals:[],coverFailure:false,keys:[]};document.addEventListener('keydown',e=>probe.keys.push({key:e.key,target:e.target?.dataset?.bestStyle,prevented:e.defaultPrevented}));
+    const originalAnimate=Element.prototype.animate;Element.prototype.animate=function(frames,options){const animation=originalAnimate.call(this,frames,options);if(this.hasAttribute('data-best-entry'))probe.reveals.push({key:this.dataset.bestEntry,frames,options,at:performance.now()});return animation;};
+    const originalSaves=window.ogk.playerSaves;
+    const originalLibrary=window.ogk.librarySection;window.ogk.librarySection=async(...args)=>{const rows=await originalLibrary(...args);if(args[1]==='music')for(const song of rows)for(const chart of song.charts??[]){chart.mainBpm=140.5;chart.creator='FixtureAuthor';}return rows;};
+    window.ogk.playerSaves=async(...args)=>{const state=await originalSaves(...args);for(const save of state.saves)save.scores.forEach((s,i)=>{if(i%4===0){s.fullCombo=false;s.fullBell=false;s.allBreak=false;}if(i%3!==0){s.battleScore=i%7===0?0:2000456+i;s.maxOverKill=i%2===0?105422:0;s.battleScoreRank=2+i%5;}});return state;};
+    const fixture=document.createElement('canvas');fixture.width=220;fixture.height=220;const ctx=fixture.getContext('2d');
+    const gradient=ctx.createLinearGradient(0,0,220,220);gradient.addColorStop(0,'#718fc7');gradient.addColorStop(1,'#eedfaa');ctx.fillStyle=gradient;ctx.fillRect(0,0,220,220);ctx.fillStyle='#ffffff55';ctx.beginPath();ctx.arc(100,95,64,0,Math.PI*2);ctx.fill();
+    const image=fixture.toDataURL('image/png');window.ogk.thumbnail=async()=>{if(probe.coverFailure)throw new Error('fixture cover missing');return image;};
+    const start=document.startViewTransition.bind(document);
+    document.startViewTransition=(...args)=>{const vt=start(...args),item={ready:false,frames:[]};probe.transitions.push(item);let frameId,previous=0;vt.ready.then(()=>{item.ready=true;item.animations=document.getAnimations().filter(a=>a.effect?.pseudoElement).map(a=>({duration:a.effect.getTiming().duration,pseudo:a.effect.pseudoElement}));const frame=time=>{if(previous)item.frames.push(time-previous);previous=time;frameId=requestAnimationFrame(frame);};frameId=requestAnimationFrame(frame);},e=>item.error=String(e));vt.finished.then(()=>cancelAnimationFrame(frameId),()=>cancelAnimationFrame(frameId));return vt;};
+  `);
+  app.setPath('userData',profile);app.disableHardwareAcceleration();app.commandLine.appendSwitch('in-process-gpu');
+  app.whenReady().then(async()=>{
+    const win=new BrowserWindow({show:false,width:1440,height:900,webPreferences:{preload,contextIsolation:false,sandbox:false,offscreen:true}});
+    const report={layouts:[],switches:[]}, errors=[], expectedResourceErrors=[];let failAsset=false;
+    win.webContents.on('console-message',d=>{if(d.level==='error'&&!d.message.includes('frame-ancestors')){if(failAsset&&d.message.includes('ERR_FAILED'))expectedResourceErrors.push(d.message);else errors.push(d.message);}});
+    win.webContents.session.webRequest.onBeforeRequest({urls:['<all_urls>']},(e,done)=>done({cancel:/^https?:/.test(e.url)||failAsset&&e.url.endsWith('/score-card/UI_NUM_36pt_01.png')}));
+    const run=code=>win.webContents.executeJavaScript(code,true),sleep=ms=>new Promise(r=>setTimeout(r,ms));
+    const wait=async(code,limit=15000)=>{const until=Date.now()+limit;while(Date.now()<until){if(await run('Boolean('+code+')'))return;await sleep(40);}throw new Error('Timeout: '+code);};
+    const click=selector=>run(`(()=>{const b=document.querySelector(${JSON.stringify(selector)});if(!b)throw new Error('Missing ${selector}');b.focus();b.click();})()`);
+    const settled=()=>wait(`!document.documentElement.classList.contains('player-best-transition')`);
+    const chooseStyle=async style=>{if(await run(`document.querySelector('[data-best-style-toggle]').dataset.cardStyle!==${JSON.stringify(style)}`))await click('[data-best-style-toggle]');await wait(`document.querySelector('.player-best-scroll').dataset.cardStyle===${JSON.stringify(style)}`);await settled();};
+    const cardSizes=()=>run(`Array.from(document.querySelectorAll('[data-best-entry]')).map(n=>({key:n.dataset.bestEntry,width:n.getBoundingClientRect().width,height:n.getBoundingClientRect().height}))`);
+    const sameSizes=(before,after,label)=>{assert.equal(before.length,after.length);before.forEach((value,i)=>{assert.equal(value.key,after[i].key);assert(Math.abs(value.width-after[i].width)<.1,label+': card width');assert(Math.abs(value.height-after[i].height)<.1,label+': card height');});};
+    const rowCount=()=>run(`(()=>{const list=document.querySelector('.player-best-list'),top=list.firstElementChild.getBoundingClientRect().top;return Array.from(list.children).filter(n=>Math.abs(n.getBoundingClientRect().top-top)<1).length;})()`);
+    const shot=async name=>{await sleep(150);const capture=await win.webContents.capturePage();assert(!capture.isEmpty());fs.writeFileSync(path.join(output,name+'.png'),capture.toPNG());};
+    const layout=async label=>{
+      const result=await run(`(()=>{const w=document.querySelector('.workspace'),s=document.querySelector('.player-best-scroll'),c=document.querySelector('.player-game-card');const r=c.getBoundingClientRect();return{workspaceOverflow:w.scrollWidth>w.clientWidth+1||w.scrollHeight>w.clientHeight+1,listOverflow:s.scrollWidth>s.clientWidth+1,width:r.width,height:r.height,rendered:document.querySelectorAll('[data-rendered="true"]').length,canvases:document.querySelectorAll('.player-game-card-overlay').length};})()`);
+      assert.equal(result.workspaceOverflow,false,label+': workspace');assert.equal(result.listOverflow,false,label+': list');assert(result.rendered>0);assert(result.rendered<40,'offscreen cards do not retain full canvases');assert(Math.abs(result.height/result.width-471/278)<.005);report.layouts.push({label,...result});
+    };
+    try{
+      await win.loadFile(path.resolve(__dirname,'../dist/index.html'));win.webContents.debugger.attach('1.3');
+      await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
+      await wait(`document.querySelector('[data-nav-page="player-saves"]')`);await click('[data-nav-page="player-saves"]');
+      if(await run(`!!document.querySelector('[data-player-data-intro-dismiss]')`))await click('[data-player-data-intro-dismiss]');
+      await wait(`document.querySelectorAll('.player-best-list>li').length===110`);
+      await wait(`!document.querySelector('[data-player-data-intro]')`);
+      assert.equal(await run(`document.querySelector('.player-best-scroll').dataset.cardStyle`),'compact');
+      assert.equal(await run(`document.querySelectorAll('[data-best-style-toggle]').length`),1,'one style toggle button');
+      assert.equal(await run(`document.querySelectorAll('[data-best-style]').length`),0,'segmented style controls removed');
+      assert.equal(await run(`document.querySelectorAll('.player-best-grade,.player-best-achievements .score-achievement-medal').length`),0,'compact achievements are labels without grades');
+      assert.equal(await rowCount(),5,'default compact overview fits five cards');
+      const compactLayout=await run(`(()=>{const groups=Array.from(document.querySelectorAll('.player-best-list'));return{hasEmpty:groups.some(g=>Array.from(g.children).some(n=>!n.querySelector('.score-achievements'))),heights:groups.map(g=>Array.from(g.children).map(n=>n.getBoundingClientRect().height)),labels:groups.flatMap(g=>Array.from(g.children).filter(n=>n.querySelector('.score-achievements')).map(n=>{const badge=n.querySelector('.score-difficulty').getBoundingClientRect(),tags=n.querySelector('.score-achievements').getBoundingClientRect(),card=n.getBoundingClientRect();return{difficulty:n.querySelector(".score-difficulty").textContent,overflow:tags.right-card.right+9,needed:badge.width+tags.width+4,available:card.width-18,sameRow:Math.abs(badge.top+badge.height/2-tags.top-tags.height/2)<.5,right:tags.left>=badge.right+3.5,fits:tags.right<=card.right-9,labels:Array.from(n.querySelectorAll('.score-achievements>span')).map(t=>t.textContent)};}))};})()`);
+      report.compactLayout=compactLayout;
+      assert(compactLayout.hasEmpty,'fixture includes cards without achievement labels');assert(compactLayout.labels.every(n=>n.sameRow&&n.right&&n.fits&&n.labels.every(t=>['FC','FB','AB'].includes(t))),'achievement labels align to the right of difficulty without overflow');
+      assert(compactLayout.heights.every(heights=>Math.max(...heights)-Math.min(...heights)<.1),'all cards in each group have equal height regardless of achievements');
+      report.compactLayout={columns:await rowCount(),heights:compactLayout.heights.map(h=>h[0]),alignedLabels:compactLayout.labels.length};
+      await shot('compact-overview');const compactOverview=await cardSizes();await click('[data-player-focus-toggle]');
+      await wait(`Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))>0&&Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))<1`);
+      sameSizes(compactOverview,await cardSizes(),'compact mid-expansion');
+      await wait(`Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))===1`);
+      sameSizes(compactOverview,await cardSizes(),'compact expanded');await shot('compact-expanded');
+      await click('[data-player-focus-toggle]');await wait(`Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))===0`);await wait(`document.querySelector('.player-best-scroll').scrollTop===0`);
+      sameSizes(compactOverview,await cardSizes(),'compact collapsed');
+      await chooseStyle('game');await wait(`document.querySelectorAll('.player-game-card').length===110`);
+      await wait(`document.querySelector('[data-rendered="true"]')`);
+      assert.deepEqual(await run(`Array.from(document.querySelectorAll('.player-best-list')).map(n=>n.children.length)`),[50,10,50]);
+      assert.equal(await run(`Array.from(document.querySelectorAll('.player-game-card')).every(c=>/^[0-9]+[.][0-9]$/.test(c.dataset.constant))`),true);
+      assert.equal(await run(`Array.from(document.querySelectorAll('.player-game-card')).every(c=>!c.querySelector('[aria-label="All Break 已达成"]')||!c.querySelector('[aria-label="Full Combo 已达成"]'))`),true);
+      assert.equal(await run(`document.querySelectorAll('[data-rating-group="old"] .player-game-card-description dt').length`),50*8);
+      assert.equal(await run(`document.querySelectorAll('[data-rating-group="platinum"] .player-game-card-description dt').length`),50*10);
+      assert.equal(await run(`!!document.querySelector('[data-rating-group="platinum"] [data-platinum-pattern="6"]')`),true,'source star enum six retains its original graphic without changing five-star rating arithmetic');
+      assert.equal(await run(`Array.from(document.querySelectorAll('.player-game-card-description')).every(c=>Array.from(c.querySelectorAll('dl>div')).find(n=>n.querySelector('dt').textContent==='BPM').querySelector('dd').textContent==='140'&&c.textContent.includes('FixtureAuthor'))`),true,'footer uses the matching catalog chart metadata');
+      assert.equal(await run(`Array.from(document.querySelectorAll('.player-game-card')).some(c=>c.textContent.includes('0.00%'))`),true);
+      assert.equal(await run(`Array.from(document.querySelectorAll('.player-game-card')).some(c=>c.dataset.battleRank==='—')`),true);
+      await layout('overview-light');await shot('overview-light');
+      const gameOverview=await cardSizes();assert.equal(await rowCount(),4,'default overview shows four song cards in each row');
+      assert.equal(await run(`document.querySelector('.player-best-scroll').scrollTop`),0,'switching at the top keeps overview collapsed');
+      const revealsBefore=await run(`window.__gameCardTest.reveals.length`);await click('[data-player-focus-toggle]');
+      await wait(`Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))>0&&Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))<1`);
+      sameSizes(gameOverview,await cardSizes(),'game mid-expansion');
+      await wait(`getComputedStyle(document.querySelector('.player-best-list')).gridTemplateColumns.split(' ').length===5&&Array.from(document.querySelectorAll('[data-best-entry]')).some(n=>n.getAnimations().some(a=>a.playState==='running'))`);
+      const entranceCapture=await win.webContents.capturePage();fs.writeFileSync(path.join(output,'expanding-new-cards.png'),entranceCapture.toPNG());
+      await wait(`Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))===1`);
+      sameSizes(gameOverview,await cardSizes(),'game expanded');assert.equal(await rowCount(),5,'default expansion shows five cards at the same size');
+      const revealCalls=await run(`window.__gameCardTest.reveals.slice(${revealsBefore})`);assert(revealCalls.length>0,'newly visible cards actually animate');
+      const fifth=await run(`document.querySelector('.player-best-list').children[4].dataset.bestEntry`);assert(revealCalls.some(r=>r.key===fifth),'new fifth column enters with animation');
+      assert(revealCalls.every(r=>r.frames[0].opacity===0&&r.frames[1].opacity===1&&r.options.duration===220&&r.frames.every(f=>!('transform'in f))),'entrances only fade with no movement or size change');
+      await sleep(330);assert.equal(await run(`Array.from(document.querySelectorAll('[data-best-entry]')).flatMap(n=>n.getAnimations()).length`),0,'entrances release animations after finishing');
+      report.revealAnimations=revealCalls;report.fixedCardSizes={compact:compactOverview[0],game:gameOverview[0],collapsedColumns:4,expandedColumns:await rowCount()};
+      await layout('expanded-light');await shot('expanded-light');
+      await click('[data-player-focus-toggle]');await wait(`Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))>0&&Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))<1`);
+      assert.equal(await run(`Array.from(document.querySelectorAll('[data-best-entry]')).flatMap(n=>n.getAnimations()).length`),0,'collapsing cancels entrance animations');
+      await wait(`Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))===0`);
+      await click('[data-player-focus-toggle]');await wait(`Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))===1`);await sleep(330);
+      // Scroll between groups and keep the same leading chart during layout changes.
+      await run(`document.querySelector('.player-best-scroll').scrollTop=1500`);await sleep(250);
+      const ordinaryScrollReveals=await run(`window.__gameCardTest.reveals.length`);await run(`document.querySelector('.player-best-scroll').scrollTop=1600`);await sleep(100);
+      assert.equal(await run(`window.__gameCardTest.reveals.length`),ordinaryScrollReveals,'ordinary scrolling does not replay entrances');
+      const anchorCode=`(()=>{const s=document.querySelector('.player-best-scroll'),top=s.getBoundingClientRect().top,n=Array.from(s.querySelectorAll('[data-best-entry]')).find(n=>n.getBoundingClientRect().bottom>top+1);return{key:n.dataset.bestEntry,offset:n.getBoundingClientRect().top-top,height:n.getBoundingClientRect().height};})()`;
+      const anchor=await run(anchorCode);await chooseStyle('compact');
+      const changed=await run(`(()=>{const s=document.querySelector('.player-best-scroll'),n=Array.from(s.querySelectorAll('[data-best-entry]')).find(n=>n.dataset.bestEntry===${JSON.stringify(anchor.key)});return{offset:n.getBoundingClientRect().top-s.getBoundingClientRect().top,height:n.getBoundingClientRect().height};})()`);
+      const expected=anchor.offset<0?anchor.offset*changed.height/anchor.height:anchor.offset;
+      assert(Math.abs(changed.offset-expected)<3,'same chart and visible fraction retained');assert(changed.offset+changed.height>0,'leading chart remains visible');report.switches.push({anchor,changed});
+      await chooseStyle('game');
+      // Rapid reversals must settle at the last requested view without an overlay.
+      for(let i=0;i<8;i++){await click('[data-best-style-toggle]');await sleep(25);}
+      await wait(`document.querySelector('.player-best-scroll').dataset.cardStyle==='game'`);await settled();assert.equal(await run(`document.querySelector('[data-best-style-toggle]').getAttribute('aria-pressed')`),'true');
+      await run(`document.documentElement.classList.add('dark');document.querySelector('.player-best-scroll').scrollTop=180`);await sleep(200);await layout('expanded-dark');await shot('expanded-dark');
+      for(const [w,h]of [[1920,1080],[1360,900],[1280,900],[720,900],[540,1100]]){
+        win.setSize(w,h);await sleep(250);await layout('resized-'+w);
+        const expandedSizes=await cardSizes();await click('[data-player-focus-toggle]');await wait(`Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))===0`);
+        sameSizes(expandedSizes,await cardSizes(),'resized '+w+' collapse');sameSizes(gameOverview,expandedSizes,'fixed native size after resize '+w);
+        const collapsedColumns=await rowCount();if(w===1920)assert(collapsedColumns>4,'larger window fits more overview cards');
+        await click('[data-player-focus-toggle]');await wait(`Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))===1`);
+        sameSizes(expandedSizes,await cardSizes(),'resized '+w+' expansion');if(w===1920)assert(await rowCount()>5,'larger window fits more expanded cards');report.layouts.at(-1).columns={collapsed:collapsedColumns,expanded:await rowCount()};await shot('resized-'+w);
+      }
+      win.setSize(1440,900);await sleep(200);
+      await run(`document.querySelector('[data-rating-group="platinum"]').scrollIntoView({block:'start'})`);await sleep(200);await layout('platinum');await shot('platinum');
+      // Keyboard can operate both standard buttons, and reduced motion is immediate.
+      await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+      const before=await run(`window.__gameCardTest.transitions.length`);await run(`document.querySelector('[data-best-style-toggle]').focus()`);
+      await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13,text:'\r',unmodifiedText:'\r'});
+      await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
+      await wait(`document.querySelector('.player-best-scroll').dataset.cardStyle==='compact'`);assert.equal(await run(`window.__gameCardTest.transitions.length`),before);
+      assert.equal(await run(`document.activeElement.hasAttribute('data-best-style-toggle')`),true);
+      await chooseStyle('game');
+      const reducedReveals=await run(`window.__gameCardTest.reveals.length`);await click('[data-player-focus-toggle]');await wait(`Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))===0`);
+      await click('[data-player-focus-toggle]');await wait(`Number(getComputedStyle(document.querySelector('.player-save-results')).getPropertyValue('--player-focus'))===1`);
+      assert.equal(await run(`window.__gameCardTest.reveals.length`),reducedReveals,'reduced motion skips entry animations');
+      await click('[data-record-tab="recent"]');assert.equal(await run(`!!document.querySelector('[data-best-style-toggle]')`),false);
+      await click('[data-record-tab="best"]');await wait(`document.querySelectorAll('.player-game-card').length===110`);
+      assert.equal(await run(`localStorage.getItem('ogk-player-best-card-style')`),'game');
+      await shot('returned-game-style');report.transitions=await run(`window.__gameCardTest.transitions`);report.rendererErrors=errors;
+      const cardTransitions=report.transitions.filter(t=>t.ready&&t.animations?.some(a=>a.pseudo==='::view-transition-new(player-best-view)'));
+      assert(cardTransitions.length>0,'native list transition actually rendered');
+      assert(cardTransitions.every(t=>!t.animations.some(a=>a.pseudo==='::view-transition-new(workspace)')),'toolbar and whole workspace do not animate with the list');
+      const frames=cardTransitions.flatMap(t=>t.frames).sort((a,b)=>a-b);
+      report.animationFrames={samples:frames.length,mean:frames.reduce((a,b)=>a+b,0)/frames.length,p95:frames[Math.floor(frames.length*.95)]};
+      const reload=async()=>{const loaded=new Promise(resolve=>win.webContents.once('did-finish-load',resolve));win.webContents.reloadIgnoringCache();await loaded;await wait(`document.querySelector('[data-nav-page="player-saves"]')`);await click('[data-nav-page="player-saves"]');};
+      await reload();await wait(`document.querySelectorAll('.player-game-card').length===110`);await wait(`document.querySelector('[data-rendered="true"]')`);
+      assert.equal(await run(`document.querySelector('[data-best-style-toggle]').getAttribute('aria-pressed')`),'true','display preference survives reload');
+      await chooseStyle('compact');
+      failAsset=true;await reload();await wait(`document.querySelectorAll('.player-best-list>li').length===110`);await click('[data-best-style-toggle]');
+      await wait(`document.body.textContent.includes('选曲卡片资源加载失败')`);assert.equal(await run(`document.querySelector('.player-best-scroll').dataset.cardStyle`),'compact','resource failure keeps existing records usable');
+      failAsset=false;await chooseStyle('game');await wait(`document.querySelectorAll('.player-game-card').length===110`);
+      assert.equal(await run(`document.body.textContent.includes('选曲卡片资源加载失败')`),false,'resource retry clears feedback');
+      await run(`window.__gameCardTest.coverFailure=true`);await click('[data-record-tab="recent"]');await click('[data-record-tab="best"]');await wait(`document.querySelector('.player-game-card-jacket>b')`);
+      report.expectedResourceErrors=expectedResourceErrors;report.reloadAndResourceRecovery=true;report.coverFallback=true;
+      assert.deepEqual(errors,[]);fs.writeFileSync(path.join(output,'report.json'),JSON.stringify(report,null,2));
+      console.log('Game card Electron checks passed: 110 records, source artwork, switching, retained chart, rapid reversal, keyboard, reduced motion, narrow/dark and platinum layouts.');
+    }finally{report.debug=await run(`({keys:window.__gameCardTest.keys,transitions:window.__gameCardTest.transitions,active:document.activeElement?.outerHTML,style:document.querySelector('.player-best-scroll')?.dataset.cardStyle})`).catch(()=>null);fs.writeFileSync(path.join(output,'report.json'),JSON.stringify(report,null,2));win.destroy();app.quit();}
+  }).catch(e=>{console.error(e);app.exit(1);});
+}

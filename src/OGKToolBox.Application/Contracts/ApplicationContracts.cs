@@ -64,7 +64,8 @@ public sealed record ConfigurationFileView(
     DateTimeOffset? LastWriteTime,
     long Size,
     IReadOnlyList<ConfigurationEntry> Entries,
-    string ContentHash);
+    string ContentHash,
+    string? ReadError = null);
 
 public sealed record InstalledModView(
     string Id,

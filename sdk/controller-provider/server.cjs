@@ -4,7 +4,7 @@ const { randomUUID, timingSafeEqual } = require('node:crypto');
 
 const COMMANDS = new Set(['rescan', 'retry-sync', 'release-all', 'virtual-key', 'mode', 'input-mode', 'brightness',
   'custom-color', 'pico-lighting', 'hall', 'hall-calibration', 'hall-query', 'device-query',
-  'lever', 'lever-calibration', 'bootloader']);
+  'lever', 'lever-calibration', 'bootloader', 'mapping-start', 'mapping-target', 'mapping-finish', 'mapping-cancel', 'mapping-renew']);
 
 // Hardware implementations supply snapshots and commands; this helper contains no device protocol.
 async function startProvider(adapter, argv = process.argv.slice(2)) {
@@ -88,6 +88,16 @@ async function startProvider(adapter, argv = process.argv.slice(2)) {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return send(res, 400, { error: 'Expected an object' });
       if (command === 'input-mode' && (typeof value.modeId !== 'string' || !value.modeId || value.modeId.length > 80))
         return send(res, 400, { error: 'Expected a modeId string' });
+      if (command.startsWith('mapping-')) {
+        if (!adapter.snapshot().capabilities?.keyMapping)
+          return send(res, 200, { commandId: randomUUID(), status: 'Rejected', message: 'Key mapping is not supported', snapshot: snapshot() });
+        if (command === 'mapping-start' ? typeof value.restoreDefaults !== 'boolean'
+          : typeof value.sessionId !== 'string' || !value.sessionId || value.sessionId.length > 128)
+          return send(res, 400, { error: 'Invalid mapping session parameters' });
+        if (command === 'mapping-target' && (typeof value.pressed !== 'boolean' || !Number.isInteger(value.usage)
+          || !((value.usage >= 4 && value.usage <= 0x73) || (value.usage >= 0xe0 && value.usage <= 0xe7) || (value.usage >= 0xf0 && value.usage <= 0xf4))))
+          return send(res, 400, { error: 'Invalid mapping target' });
+      }
       if (command === 'shutdown') {
         send(res, 200, { commandId: randomUUID(), status: 'Accepted', message: 'Stopping', snapshot: snapshot() });
         void stop(); return;

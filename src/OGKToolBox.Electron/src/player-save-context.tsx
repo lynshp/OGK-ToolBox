@@ -1,7 +1,9 @@
+import { usePageLoading } from "./page-loading";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PlayerProfiles, PlayerSave, PlayerSaveState, PlayerScore } from "./player-save-models";
 import type { PlayerProfile } from "./machine-profile-models";
 import { belongsToPlayer, hasCompletedCaptureUpdate, latestSave, rememberCompletedCaptures, type CaptureSelectionBaseline } from "./player-save-selection";
+import { startPlayerSavePolling } from "./player-save-polling";
 
 export const difficultyNames = ["BASIC", "ADVANCED", "EXPERT", "MASTER", "LUNATIC"];
 export function shortSaveDate(value: string) {
@@ -51,7 +53,7 @@ function playerSaveGroup(serverId: string, cardId: string, player?: PlayerProfil
 
 // The provider is keyed by game root, but remains mounted across page navigation.
 // Scores come from one selected snapshot; an explicit best merge creates its own snapshot.
-export function PlayerSaveProvider({ root, active, savePageActive, children }: { root: string; active: boolean; savePageActive: boolean; children: ReactNode }) {
+export function PlayerSaveProvider({ root, active, savePageActive, preload = false, children }: { root: string; active: boolean; savePageActive: boolean; preload?: boolean; children: ReactNode }) {
   const [state, setState] = useState<PlayerSaveState | null>(null);
   const latestState = useRef<PlayerSaveState | null>(null);
   const completedCaptures = useRef<CaptureSelectionBaseline>(new Map());
@@ -68,6 +70,7 @@ export function PlayerSaveProvider({ root, active, savePageActive, children }: {
   const playerRequest = useRef(0);
   useEffect(() => { try { localStorage.setItem(storageKey, JSON.stringify(selection)); } catch {} }, [selection, storageKey]);
   const [loadError, setLoadError] = useState("");
+  usePageLoading("save-data", !!root && !state && !loadError);
   const mounted = useRef(true), request = useRef(0);
   const selectionVersion = useRef(0), lastServer = useRef<string | undefined>(undefined);
   const entryLatestSelection = useRef<number | null>(null);
@@ -77,6 +80,7 @@ export function PlayerSaveProvider({ root, active, savePageActive, children }: {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; request.current++; }; }, []);
   const reload = useCallback(async () => {
     if (!root) return;
+    if (!latestState.current) setLoadError("");
     const version = ++request.current, selectionAtStart = selectionVersion.current, scopeAtStart = displayedScope.current;
     try {
       const next = await window.ogk.playerSaves(root);
@@ -108,20 +112,31 @@ export function PlayerSaveProvider({ root, active, savePageActive, children }: {
       throw error;
     }
   }, [root]);
+  const initialRead = useRef<Promise<void> | null>(null);
+  const loadInitial = useCallback(() => {
+    if (initialRead.current) return initialRead.current;
+    const task = reload(); initialRead.current = task;
+    void task.finally(() => { if (initialRead.current === task) initialRead.current = null; }).catch(() => {});
+    return task;
+  }, [reload]);
+  const poll = useCallback(() => latestState.current ? reload() : loadInitial(), [reload, loadInitial]);
+  useEffect(() => {
+    if (!preload || active || !root || state || loadError) return;
+    let stopped = false, timer: ReturnType<typeof setTimeout> | undefined;
+    const prepare = () => {
+      if (stopped || latestState.current) return;
+      if (document.querySelector(".chart-player")) { timer = setTimeout(prepare, 250); return; }
+      void loadInitial().catch(() => {});
+    };
+    prepare();
+    return () => { stopped = true; if (timer !== undefined) clearTimeout(timer); };
+  }, [preload, active, root, state, loadError, loadInitial]);
   useEffect(() => {
     entryLatestSelection.current = active && savePageActive && root ? selectionVersion.current : null;
     if (!active || !root) return;
-    let pending = false, stopped = false;
-    const refresh = async () => {
-      if (pending || stopped) return;
-      pending = true;
-      try { await reload(); } catch { /* The context exposes read errors without discarding the last snapshot. */ }
-      finally { pending = false; }
-    };
-    void refresh();
-    const timer = setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 5000);
-    return () => { stopped = true; clearInterval(timer); entryLatestSelection.current = null; };
-  }, [active, savePageActive, root, reload]);
+    const stopPolling = startPlayerSavePolling(poll);
+    return () => { stopPolling(); entryLatestSelection.current = null; };
+  }, [active, savePageActive, root, poll]);
   const selectedPlayer = state?.profiles.players?.find(player => player.id === (playerOverride ?? state.profiles.selectedPlayerId));
   const selectedMachine = state?.profiles.machines?.find(machine => machine.id === selectedPlayer?.machineId);
   const profiles = state?.profiles, noSelectedProfile = profiles?.players !== undefined && !selectedPlayer;

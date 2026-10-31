@@ -283,6 +283,11 @@ export function installPreviewBridge(expressionError: boolean): void {
     controllerSetBrightness: async (brightness: number) => { controllerSnapshot.deviceConfig.brightness = Math.max(0, Math.min(255, Math.round(brightness))); return controllerResult("亮度已即时应用。"); },
     controllerSetCustomColor: async (red: number, green: number, blue: number) => { controllerSnapshot.deviceConfig.groundColor = [red, green, blue]; controllerSnapshot.deviceConfig.sideColor = [red, green, blue]; return controllerResult("按键灯颜色已即时应用。"); },
     controllerSetPicoLighting: async (request: PicoLightingRequest) => { applyLighting(request); return controllerResult("灯光已即时应用。"); },
+    controllerMappingStart: async () => controllerResult("当前预览不支持固件映射。", "Rejected"),
+    controllerMappingTarget: async () => controllerResult("当前预览不支持固件映射。", "Rejected"),
+    controllerMappingFinish: async () => controllerResult("当前预览不支持固件映射。", "Rejected"),
+    controllerMappingCancel: async () => controllerResult("当前预览不支持固件映射。", "Rejected"),
+    controllerMappingRenew: async () => controllerResult("当前预览不支持固件映射。", "Rejected"),
     controllerSetHall: async (request: HallRequest) => { applyHall(request); return controllerResult(request.save ? "Hall 配置已保存。" : "Hall 预览已应用。"); },
     controllerHallCalibration: async (action: string) => {
       if (action === "start") { controllerSnapshot.state = "CalibratingHall"; controllerSnapshot.hall.calibrationState = 1; controllerSnapshot.hall.calibrationSamples = 0; }

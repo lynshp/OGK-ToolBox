@@ -8,7 +8,7 @@ export type ChannelStatus = {
   error?: string;
 };
 export type UpdateState = "idle" | "unsupported" | "checking" | "available" |
-  "not-available" | "downloading" | "verifying" | "ready" | "error";
+  "not-available" | "downloading" | "verifying" | "ready" | "installing" | "error";
 export type UpdateStatus = {
   packaged: boolean;
   currentVersion: string;

@@ -8,7 +8,7 @@ const path = require("node:path");
 
 if (!process.versions.electron) {
   const { spawn } = require("node:child_process");
-  const temporaryRoot = path.resolve(os.tmpdir());
+  const temporaryRoot = path.resolve(process.env.PI_SCRATCH_DIR || os.tmpdir());
   const profile = fs.mkdtempSync(path.join(temporaryRoot, "ogk-chart-background-"));
   const env = { ...process.env, OGK_CHART_TEST_PROFILE: profile, ELECTRON_DISABLE_SECURITY_WARNINGS: "true" };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -62,7 +62,7 @@ if (!process.versions.electron) {
       notes: Array.from({ length: 100 }, (_, index) => ({ kind: "Tap", tick: index * 192, x: 0, laneKind: "Center" }))
     };
     fs.writeFileSync(path.join(profile, "preload.cjs"), `require("electron").contextBridge.exposeInMainWorld("ogk", { chartPreview: async () => (${JSON.stringify(preview)}) });`);
-    await require("esbuild").build({
+    await require("./chart-fixture-build.cjs").buildChartFixture({
       stdin: {
         contents: `
           import React, { useState } from "react";
@@ -101,7 +101,7 @@ if (!process.versions.electron) {
     fs.writeFileSync(path.join(profile, "index.html"), `<!doctype html><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
       <style>body{margin:0}.player-info,.player-options{display:none}.chart-board{width:600px;height:420px}.chart-canvas{width:100%;height:100%}</style>
-      <div id="root"></div><script src="fixture.js"></script>`);
+      <div id="root"></div><script type="module" src="fixture.js"></script>`);
   }
 
   async function exercise(backgroundThrottling, baseline = false) {

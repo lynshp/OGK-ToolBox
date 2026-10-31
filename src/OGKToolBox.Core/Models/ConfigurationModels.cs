@@ -53,9 +53,10 @@ public sealed record ConfigurationFileSnapshot(
     DateTimeOffset? LastWriteTime,
     long Size,
     IReadOnlyList<ConfigurationEntry> Entries,
-    string ContentHash = "")
+    string ContentHash = "",
+    string? ReadError = null)
 {
-    public string StatusText => Exists ? $"{Entries.Count} 个配置项" : "未找到";
+    public string StatusText => ReadError is not null ? "读取失败" : Exists ? $"{Entries.Count} 个配置项" : "未找到";
     public string LastWriteText => LastWriteTime?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "—";
 }
 

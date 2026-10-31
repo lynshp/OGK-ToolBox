@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Security.Cryptography;
-using System.Text.Json;
 using OGKToolBox.Core.Abstractions;
 using OGKToolBox.Core.Models;
 
@@ -29,21 +28,17 @@ public sealed class GameConfigurationInspector : IGameConfigurationInspector
             await ReadConfigurationAsync(GameConfigurationFileKind.Mu3, "mu3.ini",
                 Path.Combine(root, "mu3.ini"), cancellationToken),
             await ReadConfigurationAsync(GameConfigurationFileKind.BepInEx, "BepInEx.cfg",
-                Path.Combine(root, "BepInEx", "config", "BepInEx.cfg"), cancellationToken),
-            await ReadJsonConfigurationAsync(GameConfigurationFileKind.ConfigClient, "config_client.json",
-                Path.Combine(root, "config_client.json"), cancellationToken),
-            await ReadJsonConfigurationAsync(GameConfigurationFileKind.ConfigCommon, "config_common.json",
-                Path.Combine(root, "config_common.json"), cancellationToken),
-            await ReadJsonConfigurationAsync(GameConfigurationFileKind.ConfigServer, "config_server.json",
-                Path.Combine(root, "config_server.json"), cancellationToken)
+                Path.Combine(root, "BepInEx", "config", "BepInEx.cfg"), cancellationToken)
         };
 
         var diagnostics = new List<LibraryDiagnostic>();
+        foreach (var file in files.Where(file => file.ReadError is not null))
+            diagnostics.Add(new(DiagnosticSeverity.Error, "CONFIG_READ_FAILED", file.ReadError!, file.Path));
         var segaToolsIndex = files.FindIndex(file => file.Kind == GameConfigurationFileKind.SegaTools);
         if (!files[segaToolsIndex].Exists)
             diagnostics.Add(new(DiagnosticSeverity.Warning, "SEGATOOLS_CONFIG_MISSING",
                 "未找到 segatools.ini；无法读取街机环境与 IO 配置。", files[segaToolsIndex].Path));
-        else
+        else if (files[segaToolsIndex].ReadError is null)
         {
             files[segaToolsIndex] = files[segaToolsIndex] with
             {
@@ -64,7 +59,7 @@ public sealed class GameConfigurationInspector : IGameConfigurationInspector
             ? await Task.Run(() => DiscoverMods(bepinExPath, cancellationToken), cancellationToken)
             : [];
         var mu3FileIndex = files.FindIndex(file => file.Kind == GameConfigurationFileKind.Mu3);
-        if (mu3FileIndex >= 0)
+        if (mu3FileIndex >= 0 && files[mu3FileIndex].ReadError is null)
             files[mu3FileIndex] = files[mu3FileIndex] with
             {
                 Entries = AddMissingEditableMu3Options(files[mu3FileIndex].Entries, mods)
@@ -79,70 +74,30 @@ public sealed class GameConfigurationInspector : IGameConfigurationInspector
         string path,
         CancellationToken cancellationToken)
     {
-        if (!File.Exists(path))
-            return new(kind, displayName, path, false, "—", "—", null, 0, []);
-
-        var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
-        var document = RoundTripIniDocument.Parse(bytes);
-        var entries = document.Lines
-            .Where(line => line.Kind == IniLineKind.KeyValue && line.Key is not null)
-            .Select(line => CreateEntry(kind, line))
-            .ToList();
-        var info = new FileInfo(path);
-        return new(kind, displayName, path, true, document.EncodingName, document.NewLineName,
-            info.LastWriteTimeUtc, info.Length, entries, Hash(bytes));
-    }
-
-    private static async Task<ConfigurationFileSnapshot> ReadJsonConfigurationAsync(
-        GameConfigurationFileKind kind,
-        string displayName,
-        string path,
-        CancellationToken cancellationToken)
-    {
-        if (!File.Exists(path))
-            return new(kind, displayName, path, false, "—", "—", null, 0, []);
-        var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
-        using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions
+        try
         {
-            AllowTrailingCommas = true,
-            CommentHandling = JsonCommentHandling.Skip
-        });
-        var entries = new List<ConfigurationEntry>();
-        FlattenJson(document.RootElement, string.Empty, entries);
-        var info = new FileInfo(path);
-        var newLine = bytes.AsSpan().IndexOf("\r\n"u8) >= 0 ? "CRLF" : "LF";
-        return new(kind, displayName, path, true, "utf-8", newLine,
-            info.LastWriteTimeUtc, info.Length, entries, Hash(bytes));
-    }
-
-    private static void FlattenJson(JsonElement element, string path, ICollection<ConfigurationEntry> target)
-    {
-        if (element.ValueKind == JsonValueKind.Object)
-        {
-            foreach (var property in element.EnumerateObject())
-            {
-                var childPath = path + "/" + EscapePointer(property.Name);
-                if (property.Value.ValueKind is JsonValueKind.Object)
-                    FlattenJson(property.Value, childPath, target);
-                else
-                    AddJsonEntry(property.Name, childPath, property.Value, target);
-            }
+            var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
+            var document = RoundTripIniDocument.Parse(bytes);
+            var entries = document.Lines
+                .Where(line => line.Kind == IniLineKind.KeyValue && line.Key is not null)
+                .Select(line => CreateEntry(kind, line))
+                .ToList();
+            var info = new FileInfo(path);
+            return new(kind, displayName, path, true, document.EncodingName, document.NewLineName,
+                info.LastWriteTimeUtc, bytes.LongLength, entries, Hash(bytes));
         }
-    }
-
-    private static void AddJsonEntry(string key, string locator, JsonElement value, ICollection<ConfigurationEntry> target)
-    {
-        var sectionEnd = locator.LastIndexOf('/');
-        var section = locator[..sectionEnd].TrimStart('/').Replace('/', '.');
-        var kind = value.ValueKind switch
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
-            JsonValueKind.True or JsonValueKind.False => ConfigurationValueKind.Boolean,
-            JsonValueKind.Number => ConfigurationValueKind.Integer,
-            _ => ConfigurationValueKind.Text
-        };
-        var display = value.ValueKind == JsonValueKind.String ? value.GetString() ?? string.Empty : value.GetRawText();
-        target.Add(new(section, key, display, display, kind, 0,
-            $"AM daemon JSON 配置 · Schema {SchemaVersion}", false, true, locator));
+            return new(kind, displayName, path, false, "—", "—", null, 0, []);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            var reason = exception is UnauthorizedAccessException
+                ? "没有读取权限，请检查文件和目录的访问权限。"
+                : "文件可能被其他程序独占或存储暂不可用，请解除占用后重试。";
+            return new(kind, displayName, path, true, "—", "—", null, 0, [],
+                ReadError: $"读取 {displayName} 失败。{reason} 文件：{path}（{exception.GetType().Name}，0x{exception.HResult:X8}）");
+        }
     }
 
     private static ConfigurationEntry CreateEntry(GameConfigurationFileKind kind, IniLine line)
@@ -429,7 +384,6 @@ public sealed class GameConfigurationInspector : IGameConfigurationInspector
     }
 
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
-    private static string EscapePointer(string value) => value.Replace("~", "~0").Replace("/", "~1");
 
     private sealed record FieldDefinition(
         ConfigurationValueKind Kind,

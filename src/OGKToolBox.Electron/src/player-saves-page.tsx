@@ -1,3 +1,4 @@
+import { LoadingSkeleton } from "./loading-skeleton";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { playerItemKinds, type CaptureState, type PlayerSave } from "./player-save-models";
@@ -11,6 +12,7 @@ import { SaveFeedback } from "./player-score-ui";
 import { best110 } from "./player-rating";
 import { Best110 } from "./player-rating-ui";
 import { usePlayerRecordFocus } from "./use-player-record-focus";
+import { usePlayerBestStyle } from "./use-player-best-style";
 import { PlayerScoreImagePreview, type ScoreImageSnapshot } from "./player-score-image-preview";
 import { PlayerBestMergeDialog, type BestMergeSnapshot } from "./player-best-merge-dialog";
 import { PlayerSaveEditor, type PlayerSaveEditorSnapshot } from "./player-save-editor";
@@ -123,6 +125,7 @@ export function PlayerSavesPage({ root, music, onEditMachine }: { root: string; 
   const operationGroup = `${playerId}:${server?.id ?? ""}:${cardId}`, currentGroup = useRef(operationGroup), operationVersion = useRef(0);
   const previousOperationGroup = useRef(operationGroup);
   const recordFocus = usePlayerRecordFocus(`${root}:${operationGroup}:${save?.id ?? ""}:${view}`, view === "best");
+  const bestStyle = usePlayerBestStyle(recordFocus.scroller, view === "best" && !!save, `${root}:${operationGroup}:${save?.id ?? ""}`);
   currentGroup.current = operationGroup;
   const locallyOwned = (item: PlayerSave) => players.some(player => item.localPlayerId === player.id || player.importedSaveIds?.includes(item.id));
   const unassignedCount = state?.saves.filter(item => !item.scope && !locallyOwned(item) && item.serverId === server?.id && !!server).length ?? 0;
@@ -166,6 +169,8 @@ export function PlayerSavesPage({ root, music, onEditMachine }: { root: string; 
       setIntroOpen(false);
     }}/>;
   if (!root) return <>{intro}<div className="empty"><b>请选择游戏目录</b><span>游玩数据会保存在该游戏的工具箱数据目录中。</span></div></>;
+  if (!state && !loadError) return <><div className="page-title"><h1>游玩数据</h1></div><LoadingSkeleton kind="player" label="正在加载玩家与存档…"/></>;
+  if (!state && loadError) return <><div className="page-title"><h1>游玩数据</h1></div><article className="surface empty" role="alert"><b>存档读取失败</b><span>{loadError}</span><button type="button" onClick={() => void load().catch(() => {})}>重新读取</button></article></>;
   return <div ref={recordFocus.page} className="player-saves-page">
     {intro}
     {message && createPortal(<div key={message.id} className="save-toast player-save-toast" role="status" aria-live="polite" aria-atomic="true">{message.text}</div>, document.querySelector(".app") ?? document.body)}
@@ -213,7 +218,10 @@ export function PlayerSavesPage({ root, music, onEditMachine }: { root: string; 
           event.preventDefault(); const next = event.key === "Home" ? "best" : event.key === "End" ? "recent" : view === "best" ? "recent" : "best";
           setView(next); document.getElementById(`${viewId}-${next}`)?.focus();
         }}>{([ ["best", "BEST 110"], ["recent", "最近游玩"] ] as const).map(([id, label]) => <button key={id} id={`${viewId}-${id}`} data-record-tab={id} role="tab" aria-selected={view === id} aria-controls={`${viewId}-panel`} tabIndex={view === id ? 0 : -1} className={view === id ? "selected-row" : ""} onClick={() => setView(id)}>{label}</button>)}</div>
-        <div className="player-record-actions">{view === "best" && <button type="button" data-player-focus-toggle aria-pressed={recordFocus.expanded} title="向下滚动展开列表，返回顶部恢复概览" onClick={recordFocus.toggle}>{recordFocus.expanded ? "返回概览" : "展开列表"}</button>}<button ref={imageTrigger} type="button" data-score-image-generate disabled={!!busy} onClick={() => {
+        <div className="player-record-actions">{view === "best" && <>
+          <button type="button" className="player-best-style-toggle" data-best-style-toggle data-card-style={bestStyle.style} aria-pressed={bestStyle.style === "game"} aria-busy={bestStyle.preparing} aria-label={`切换显示样式，当前${bestStyle.style === "game" ? "选曲卡片" : "简洁卡片"}`} title={`切换为${bestStyle.style === "game" ? "简洁卡片" : "选曲卡片"}`} onClick={bestStyle.toggle}>{bestStyle.preparing ? "载入中…" : "切换显示样式"}</button>
+          <button type="button" data-player-focus-toggle aria-pressed={recordFocus.expanded} title="向下滚动展开列表，返回顶部恢复概览" onClick={recordFocus.toggle}>{recordFocus.expanded ? "返回概览" : "展开列表"}</button>
+        </>}<button ref={imageTrigger} type="button" data-score-image-generate disabled={!!busy} onClick={() => {
           closeDialog(); setProfileEdit(null);
           setImageSnapshot({ save, groups: rating.groups, root, rating: currentRating, ratingSource: save.newPlayerRating !== undefined ? "stored" : "local" });
         }}>生成成绩图</button><button ref={editorTrigger} type="button" data-player-save-edit disabled={!!busy || selectingPlayer || !selectedProfile || unassigned || unknownSource} onClick={() => {
@@ -222,7 +230,8 @@ export function PlayerSavesPage({ root, music, onEditMachine }: { root: string; 
           setEditorSnapshot({ root, save, playerId: selectedProfile.id, cardId, serverId: server?.id, serverLabel: server?.label });
         }}>修改存档</button></div>
         </div>
-        <div id={`${viewId}-panel`} role="tabpanel" aria-labelledby={`${viewId}-${view}`} className="player-record-panel">{view === "best" ? <Best110 key={save.id} groups={rating.groups} root={root} scrollRef={recordFocus.scroller}/> : <RecentPlays key={save.id} save={save} music={music} root={root}/>}</div>
+        {bestStyle.error && view === "best" && <SaveFeedback error>{bestStyle.error}</SaveFeedback>}
+        <div id={`${viewId}-panel`} role="tabpanel" aria-labelledby={`${viewId}-${view}`} className="player-record-panel">{view === "best" ? <Best110 key={save.id} groups={rating.groups} root={root} scrollRef={recordFocus.scroller} style={bestStyle.style} gameAssets={bestStyle.assets} covers={bestStyle.covers}/> : <RecentPlays key={save.id} save={save} music={music} root={root}/>}</div>
       </div><aside className="player-resource-aside" inert={recordFocus.fullyExpanded} aria-hidden={recordFocus.fullyExpanded}><div ref={recordFocus.resources} className="player-resource-content"><PlayerInventoryDetails save={save}/></div></aside></div>
     </article>}
     {dialog && dialog !== "merge" && <PlayerPopover key={dialog} id={popoverId} title={dialog === "capture" ? "自动读取 Mod" : "历史存档"} anchor={dialog === "capture" ? captureTrigger : archiveTrigger} width={dialog === "capture" ? 360 : 520} onClose={closeDialog}>

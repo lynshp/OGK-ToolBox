@@ -1,0 +1,39 @@
+.loading-skeleton { --skeleton-base: #e8edf3; --skeleton-light: #ffffffa6; min-width: 0; }
+.dark .loading-skeleton { --skeleton-base: #303b4b; --skeleton-light: #63708445; }
+.skeleton-status { display: block; margin-bottom: 14px; color: var(--pencil-muted); font-size: 13px; }
+.skeleton-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(220px, 1fr); gap: 18px; }
+.skeleton-list, .skeleton-inspector { min-width: 0; overflow: hidden; }
+.skeleton-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 22px; border-bottom: 1px solid var(--pencil-border); }
+.skeleton-row { display: flex; align-items: center; gap: 16px; padding: 20px 22px; border-bottom: 1px solid var(--pencil-border); }
+.skeleton-row:last-child { border-bottom: 0; }
+.skeleton-copy { display: grid; flex: 1; min-width: 0; gap: 12px; }
+.skeleton-block { position: relative; display: block; height: 14px; overflow: hidden; border-radius: 5px; background: var(--skeleton-base); }
+.skeleton-block::after { position: absolute; inset: 0; content: ""; background: linear-gradient(100deg, transparent 10%, var(--skeleton-light) 50%, transparent 90%); transform: translateX(-100%); animation: skeleton-sweep 1.6s ease-in-out infinite; }
+.skeleton-wide { width: 66%; }
+.skeleton-short { width: 38%; height: 11px; }
+.skeleton-cover { width: 48px; height: 48px; flex-shrink: 0; border-radius: 8px; }
+.skeleton-value { width: 54px; flex-shrink: 0; }
+.skeleton-toolbar .skeleton-short { width: 64px; }
+.skeleton-inspector { display: flex; flex-direction: column; align-items: flex-start; gap: 18px; padding: 26px; }
+.skeleton-art { width: 104px; height: 104px; margin-bottom: 8px; border-radius: 10px; }
+.skeleton-detail { width: 100%; height: 32px; margin-top: 4px; }
+.loading-skeleton-player .skeleton-layout { grid-template-columns: minmax(0, 1fr); }
+.loading-skeleton-player .skeleton-inspector { display: none; }
+.boot-quick-entry { display: grid; justify-items: center; gap: 8px; }
+.boot-quick-entry button { min-width: 140px; min-height: 38px; }
+.boot-quick-entry small { color: var(--pencil-muted); font-size: 12px; }
+@keyframes skeleton-sweep { to { transform: translateX(100%); } }
+@media (max-width: 900px) {
+  .skeleton-layout { grid-template-columns: minmax(0, 1fr); }
+  .skeleton-inspector { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-block::after { animation: none; display: none; }
+}
+
+.app nav .nav-loading-spinner { width: 12px; height: 12px; margin-left: auto; flex: 0 0 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; opacity: .55; animation: nav-loading-spin .9s linear infinite; }
+.app .titlebar-version { margin-left: 2px; color: inherit; opacity: .5; font-size: 11px; font-weight: 400; white-space: nowrap; }
+@keyframes nav-loading-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .app nav .nav-loading-spinner { animation: none; }
+}

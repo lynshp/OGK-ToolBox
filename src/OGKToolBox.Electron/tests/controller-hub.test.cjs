@@ -182,3 +182,57 @@ test('release cleanup does not send ordinary commands or restart stopped provide
 test('duplicate backend identifiers are rejected', () => {
   assert.throws(() => new ControllerHub([new Backend('same'), new Backend('same')]), /unique IDs/);
 });
+
+function mappingBackend(id = 'builtin') {
+  const backend = new Backend(id, 'Pico');
+  backend.snapshot.capabilities.keyMapping = true;
+  backend.snapshot.deviceConfig.isKmMode = true;
+  backend.snapshot.keyMapping = { valid: true, phase: 'Idle', sessionId: '', values: [], draft: [] };
+  const execute = backend.execute.bind(backend);
+  backend.execute = async command => {
+    if (command.name === 'mapping-start') backend.snapshot.keyMapping = { ...backend.snapshot.keyMapping, phase: 'Starting', sessionId: `${id}-session` };
+    return execute(command);
+  };
+  return backend;
+}
+
+test('mapping commands are capability gated and reject invalid targets before dispatch', async () => {
+  const old = new Backend('builtin', 'Leonardo'), hub = new ControllerHub([old]);
+  assert.equal((await hub.mappingStart()).status, 'Rejected');
+  assert.equal((await hub.mappingTarget('old', 0xe5, true)).status, 'Rejected');
+  assert.equal(old.commands.length, 0);
+  const backend = mappingBackend(), modern = new ControllerHub([backend]);
+  assert.equal((await modern.mappingStart('false')).status, 'Rejected');
+  await modern.mappingStart();
+  for (const usage of [-1, 0, 0x74, 0xe8, 0xf5, 4.5, NaN])
+    assert.equal((await modern.mappingTarget('builtin-session', usage, true)).status, 'Rejected');
+  assert.equal((await modern.mappingTarget('stale', 0xe5, true)).status, 'Rejected');
+  assert.equal((await modern.mappingTarget('builtin-session', 0xe5, true)).status, 'Verified');
+  assert.deepEqual({ ...backend.commands.at(-1) }, { name: 'mapping-target', sessionId: 'builtin-session', usage: 0xe5, pressed: true });
+});
+
+test('active mapping locks conflicting commands and switching invalidates its ownership', async () => {
+  const backend = mappingBackend(), other = mappingBackend('other'), hub = new ControllerHub([backend, other]);
+  await hub.mappingStart();
+  for (const result of await Promise.all([hub.setBrightness(10), hub.setMode(false), hub.rescan(), hub.setVirtualKey('L_A', true)]))
+    assert.equal(result.status, 'Rejected');
+  await hub.selectBackend('other');
+  assert.equal(backend.releases, 1);
+  assert.equal((await hub.mappingCancel('builtin-session')).status, 'Rejected');
+  assert.equal(other.commands.length, 0);
+  await hub.selectBackend('builtin');
+  assert.equal((await hub.mappingRenew('builtin-session')).status, 'Rejected');
+});
+
+test('queued mapping requests cannot cross reconnect or revive an old session', async () => {
+  const backend = mappingBackend(), hub = new ControllerHub([backend]);
+  await hub.mappingStart();
+  const entered = deferred(), gate = deferred(), execute = backend.execute.bind(backend);
+  backend.execute = async command => { if (command.name === 'mapping-renew') { entered.resolve(); await gate.promise; } return execute(command); };
+  const renew = hub.mappingRenew('builtin-session'); await entered.promise;
+  const stale = hub.mappingFinish('builtin-session');
+  backend.publish('Unknown'); backend.publish('Pico'); gate.resolve(); await renew;
+  assert.equal((await stale).status, 'Rejected');
+  assert.equal((await hub.mappingCancel('builtin-session')).status, 'Rejected');
+  assert.equal(backend.commands.some(command => command.name === 'mapping-finish' || command.name === 'mapping-cancel'), false);
+});

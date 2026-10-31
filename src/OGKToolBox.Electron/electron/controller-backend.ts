@@ -9,6 +9,9 @@ export type ControllerCommand =
   | { name: "brightness"; brightness: number }
   | { name: "custom-color"; red: number; green: number; blue: number }
   | { name: "pico-lighting"; request: PicoLightingRequest }
+  | { name: "mapping-start"; restoreDefaults: boolean }
+  | { name: "mapping-target"; sessionId: string; usage: number; pressed: boolean }
+  | { name: "mapping-finish" | "mapping-cancel" | "mapping-renew"; sessionId: string }
   | { name: "hall"; request: HallRequest }
   | { name: "lever"; request: LeverRequest }
   | { name: "hall-calibration" | "lever-calibration"; action: string };

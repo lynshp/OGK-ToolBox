@@ -44,13 +44,23 @@ export type ControllerSnapshot = {
     leverCalibration: boolean;
     cardReader: boolean;
     bootloader: boolean;
+    keyMapping?: boolean;
+    reactiveLighting?: boolean;
   };
   input: {
     leftA: boolean; leftB: boolean; leftC: boolean; leftSide: boolean; leftMenu: boolean;
     rightA: boolean; rightB: boolean; rightC: boolean; rightSide: boolean; rightMenu: boolean;
     test: boolean; service: boolean; lever: number; rawLever: number; mappedLever: number;
   };
-  card: { present: boolean; cardType: number; type: string; identifier: string };
+  card: { present: boolean; cardType: number; type: string; identifier: string;
+    readerStatusValid?: boolean; readerState?: number; readerError?: number };
+  power?: { valid: boolean; cableConnected: boolean };
+  keyMapping?: {
+    valid: boolean; values: number[]; draft: number[];
+    phase: "Idle" | "Starting" | "Editing" | "Saving" | "Ending";
+    capturePhase: "Inactive" | "WaitingForRelease" | "Controller" | "Target";
+    slot: number; revision: number; sessionId: string; error: string | null;
+  };
   hall: {
     configurationValid: boolean; abcTravel: number; abcRtTrigger: number; abcRtRelease: number; abcDead: number;
     sideTravel: number; sideRtTrigger: number; sideRtRelease: number; sideDead: number;
@@ -65,6 +75,7 @@ export type ControllerSnapshot = {
   deviceConfig: {
     valid: boolean; brightness: number; groundColor: number[]; sideColor: number[]; cabPreset: number;
     cabGameMapping: boolean; inputMode: number; isKmMode: boolean; capabilities: number; protocolSupported: boolean;
+    cabReactive?: boolean;
   };
   operation?: { id: string; name: string; status: CommandResultStatus; startedAt: string; message: string } | null;
   canWrite: boolean;
@@ -90,6 +101,7 @@ export type ControllerModuleStatus = {
 export type PicoLightingRequest = {
   brightness: number; groundR: number; groundG: number; groundB: number;
   sideR: number; sideG: number; sideB: number; cabPreset: number; cabGameMapping: boolean;
+  cabReactive?: boolean;
 };
 
 export type HallRequest = {

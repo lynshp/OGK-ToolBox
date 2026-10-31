@@ -17,6 +17,7 @@ export class ControllerHub {
   private sequence = 0;
   private readonly connections = new Map<string, { online: boolean; version: number }>();
   private readonly heldKeys = new Map<string, { backend: ControllerBackend; version: number }>();
+  private readonly mappingOwners = new Map<string, { backend: ControllerBackend; version: number }>();
   private readonly snapshotListeners = new Set<(snapshot: ControllerSnapshot) => void>();
   private readonly statusListeners = new Set<(status: ControllerModuleStatus) => void>();
 
@@ -117,6 +118,7 @@ export class ControllerHub {
       const target = owner?.backend ?? intended;
       const targetVersion = owner?.version ?? version;
       if (this.stopping || !this.connected(target) || targetVersion !== this.connections.get(target.id)?.version ||
+        (pressed && this.mappingActive(target)) ||
         (!owner && target !== this.active()) || !target.getSnapshot()?.capabilities.virtualKeys)
         return this.result("Rejected", "当前控制器不支持虚拟按键。");
       const result = await target.execute({ name: "virtual-key", key, pressed });
@@ -138,6 +140,54 @@ export class ControllerHub {
   setLever(request: LeverRequest) { return this.execute({ name: "lever", request }); }
   leverCalibration(action: string) { return this.execute({ name: "lever-calibration", action }); }
   bootloader() { return this.execute({ name: "bootloader" }); }
+  mappingStart(restoreDefaults = false) {
+    if (typeof restoreDefaults !== "boolean") return Promise.resolve(this.result("Rejected", "映射参数无效。"));
+    return this.mappingExecute({ name: "mapping-start", restoreDefaults });
+  }
+  mappingTarget(sessionId: string, usage: number, pressed: boolean) {
+    if (typeof pressed !== "boolean" || !Number.isInteger(usage) ||
+      !((usage >= 4 && usage <= 0x73) || (usage >= 0xe0 && usage <= 0xe7) || (usage >= 0xf0 && usage <= 0xf4)))
+      return Promise.resolve(this.result("Rejected", "映射目标无效。"));
+    return this.mappingExecute({ name: "mapping-target", sessionId, usage, pressed });
+  }
+  mappingFinish(sessionId: string) { return this.mappingExecute({ name: "mapping-finish", sessionId }); }
+  mappingCancel(sessionId: string) { return this.mappingExecute({ name: "mapping-cancel", sessionId }); }
+  mappingRenew(sessionId: string) { return this.mappingExecute({ name: "mapping-renew", sessionId }); }
+
+  private mappingExecute(command: Extract<ControllerCommand, { name: `mapping-${string}` }>): Promise<ControllerCommandResult> {
+    const intended = this.active();
+    const version = this.connections.get(intended.id)?.version;
+    return this.enqueue(async () => {
+      const snapshot = intended.getSnapshot();
+      if (this.stopping || intended !== this.active() || !this.connected(intended) ||
+        version !== this.connections.get(intended.id)?.version || !snapshot?.capabilities.keyMapping)
+        return this.result("Rejected", "控制器连接已变化或不支持按键映射。");
+      if (command.name === "mapping-start") {
+        if (!snapshot.canWrite || !snapshot.deviceConfig.isKmMode || !snapshot.keyMapping?.valid || this.mappingActive(intended))
+          return this.result("Rejected", "请在已同步的键鼠模式下开始映射。");
+      } else {
+        const owner = this.mappingOwners.get(command.sessionId);
+        if (typeof command.sessionId !== "string" || !command.sessionId || command.sessionId.length > 128 ||
+          owner?.backend !== intended || owner.version !== version || snapshot.keyMapping?.sessionId !== command.sessionId)
+          return this.result("Rejected", "映射会话已失效。");
+      }
+      const result = await intended.execute(command);
+      if (command.name === "mapping-start" && (result.status === "Accepted" || result.status === "Verified") &&
+        intended === this.active() && this.connected(intended) && version === this.connections.get(intended.id)?.version) {
+        const sessionId = result.snapshot.keyMapping?.sessionId;
+        if (sessionId) {
+          for (const [id, owner] of this.mappingOwners) if (owner.backend === intended) this.mappingOwners.delete(id);
+          this.mappingOwners.set(sessionId, { backend: intended, version: version! });
+          for (const [key, owner] of this.heldKeys) if (owner.backend === intended) this.heldKeys.delete(key);
+        }
+      }
+      return { ...result, snapshot: this.getSnapshot() };
+    });
+  }
+  private mappingActive(backend: ControllerBackend): boolean {
+    const phase = backend.getSnapshot()?.keyMapping?.phase;
+    return phase !== undefined && phase !== "Idle";
+  }
 
   private execute(command: ControllerCommand): Promise<ControllerCommandResult> {
     const intended = this.active();
@@ -145,6 +195,7 @@ export class ControllerHub {
     return this.enqueue(async () => {
       if (this.stopping || intended !== this.active() || !this.connected(intended) ||
         version !== this.connections.get(intended.id)?.version) return this.result("Rejected", "控制器连接已变化，请重试。");
+      if (this.mappingActive(intended)) return this.result("Rejected", "请先完成或取消按键映射。");
       const result = await intended.execute(command);
       return { ...result, snapshot: this.getSnapshot() };
     });
@@ -152,6 +203,7 @@ export class ControllerHub {
   private scan(name: "rescan" | "retry-sync"): Promise<ControllerCommandResult> {
     return this.enqueue(async () => {
       if (this.stopping) return this.result("Rejected", "控制器服务已停止。");
+      if (this.backends.some(backend => this.mappingActive(backend))) return this.result("Rejected", "请先完成或取消按键映射。");
       const results = await Promise.allSettled(this.backends.map(backend => backend.execute({ name })));
       await this.reconcile();
       const result = results[this.backends.indexOf(this.active())];
@@ -167,6 +219,7 @@ export class ControllerHub {
     if (backend.id === this.activeId) return;
     const previous = this.active();
     await previous.releaseAllIfRunning();
+    for (const [id, owner] of this.mappingOwners) if (owner.backend === previous) this.mappingOwners.delete(id);
     if (this.stopping) return;
     for (const [key, owner] of this.heldKeys) if (owner.backend === previous) this.heldKeys.delete(key);
     this.activeId = backend.id;
@@ -183,6 +236,7 @@ export class ControllerHub {
     // Keep a manual choice while it is connected, but let a lost selection fall back to an available device.
     if (!this.stopping && backend.id === this.activeId && previous.online && !online) this.manualSelection = false;
     this.connections.set(backend.id, { online, version: previous.version + (online && !previous.online ? 1 : 0) });
+    if (!online) for (const [id, owner] of this.mappingOwners) if (owner.backend === backend) this.mappingOwners.delete(id);
     this.publish();
     if (this.reconcilePending || this.stopping) return;
     this.reconcilePending = true;

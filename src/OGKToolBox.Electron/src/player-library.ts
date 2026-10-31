@@ -1,6 +1,6 @@
 import type { PlayerScore } from "./player-save-models";
 
-export type MusicEntry = { id: string | number; title: string; artist?: string; genre?: string; jacket?: { bundlePath?: string }; charts?: { difficulty: number; levelConstant: number | string; filePath: string; exists?: boolean }[]; rating?: { isNew?: boolean; isBonus: boolean; charts: { difficulty: number; constant: number; platinumMax?: number }[] } };
+export type MusicEntry = { id: string | number; title: string; artist?: string; genre?: string; jacket?: { bundlePath?: string }; charts?: { difficulty: number; levelConstant: number | string; filePath: string; exists?: boolean; creator?: string; mainBpm?: number }[]; rating?: { isNew?: boolean; isBonus: boolean; charts: { difficulty: number; constant: number; platinumMax?: number }[] } };
 export const difficultyPriority = (preferred: number) => [preferred, ...[0, 1, 2, 3, 4].filter(level => level > preferred), ...[4, 3, 2, 1, 0].filter(level => level < preferred)];
 export function musicScore(index: Map<string, PlayerScore>, id: string | number, preferred: number) {
   for (const level of difficultyPriority(preferred)) {

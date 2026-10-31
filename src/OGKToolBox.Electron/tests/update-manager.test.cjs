@@ -7,10 +7,15 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 
 function fixture(options = {}) {
-  const handlers = {}, probes = [], checks = [], routes = [], snapshots = [], prompts = [];
+  const handlers = {}, probes = [], checks = [], routes = [], snapshots = [], prompts = [], lifecycle = [], installs = [];
   let active, downloads = 0;
   const updater = new EventEmitter();
   updater.setFeedURL = () => {};
+  updater.quitAndInstall = (...args) => {
+    installs.push(args); lifecycle.push('install');
+    if (options.installFail) throw new Error('installer launch failed');
+    if (options.installErrorEvent) updater.emit('error', new Error('installer unavailable'));
+  };
   updater.checkForUpdates = async () => {
     checks.push(active); updater.emit('checking-for-update');
     if (options.checkFail?.includes(active)) { const error = new Error('net::ERR_CONNECTION_TIMED_OUT'); updater.emit('error', error); throw error; }
@@ -49,7 +54,7 @@ function fixture(options = {}) {
     },
     'electron-updater': { autoUpdater: updater },
     'node:fs': { existsSync: file => file.endsWith('app-update.yml'), readFileSync: () => 'owner: lynshp\nrepo: OGKToolBox-releases\nprivate: false' },
-    './fastgithub-manager': { fastGithubManager: { disable: async () => {} } },
+    './fastgithub-manager': { fastGithubManager: { disable: async () => { lifecycle.push('proxy'); } } },
     './github-sources': { githubSources: sharedSources },
     './release-asset-provider': { createReleaseAssetProvider: onAssets => {
       onAssets(['https://github.com/lynshp/OGKToolBox-releases/releases/download/v1.1.9/Setup.exe']); return class {};
@@ -67,9 +72,17 @@ function fixture(options = {}) {
       }
     }
   }, { process: { ...process, resourcesPath: '/resources', env: { ...process.env } } });
-  const manager = new UpdateManager({ getWindow: () => options.window ? { isDestroyed: () => false } : undefined });
+  const manager = new UpdateManager({
+    stopController: async () => {
+      lifecycle.push('controller');
+      if (options.stopGate) await options.stopGate.promise;
+      if (options.stopFail) throw new Error('controller shutdown failed');
+    },
+    stopSidecar: async () => { lifecycle.push('sidecar'); },
+    beginInstallQuit: () => { lifecycle.push('quit'); }
+  });
   manager.listeners.add(status => snapshots.push(status));
-  return { manager, updater, handlers, probes, checks, routes, snapshots, prompts, downloads: () => downloads };
+  return { manager, updater, handlers, probes, checks, routes, snapshots, prompts, lifecycle, installs, downloads: () => downloads };
 }
 
 test('auto starts all probes and uses the first reachable channel; every click probes again', async () => {
@@ -136,7 +149,7 @@ test('diagnostics redact provided tokens, known token prefixes and signed query 
 });
 
 for (const trigger of ['startup', 'manual']) {
-  test(`${trigger} automatically downloads an available update and prompts only after verification`, async () => {
+  test(`${trigger} downloads and verifies, but only installs and restarts after explicit confirmation`, async () => {
     const gate = deferred();
     const options = { window: true, available: trigger === 'startup', downloadGate: gate };
     const f = fixture(options);
@@ -147,19 +160,23 @@ for (const trigger of ['startup', 'manual']) {
     assert.equal(f.downloads(), 1, 'No separate download click should be required');
     assert.equal(f.manager.status.state, 'verifying');
     assert.equal(f.prompts.length, 0, '100% transport progress must not prompt before verification');
+    assert.equal(f.installs.length, 0, '100% transport progress must not install before verification');
     gate.resolve(); await operation; await tick();
-    assert.equal(f.prompts.length, 1);
-    assert.match(f.prompts[0].message, /1.1.9/);
-    assert.equal(f.prompts[0].buttons.join(','), '立即重启,稍后');
-    assert.equal(f.manager.status.state, 'ready');
-    await f.manager.promptInstall('1.1.9');
-    assert.equal(f.prompts.length, 1, 'Choosing later should not immediately prompt again');
+    assert.equal(f.prompts.length, 0);
+    assert.equal(f.manager.status.state, 'ready'); assert.deepEqual(f.lifecycle, []); assert.deepEqual(f.installs, []);
+    assert.equal(f.updater.autoInstallOnAppQuit, false);
+    await f.handlers['update:install']();
+    assert.deepEqual(f.installs, [[false, true]]);
+    assert.deepEqual(f.lifecycle, ['proxy', 'controller', 'sidecar', 'install', 'quit']);
+    assert.equal(f.manager.status.state, 'installing');
+    assert.equal(f.manager.isInstalling, true);
   });
 }
-test('failed verification never opens the installation prompt', async () => {
+test('failed verification never launches the installer or stops services', async () => {
   const f = fixture({ window: true, available: true, downloadFail: true });
   await f.manager.start(); await tick();
   assert.equal(f.prompts.length, 0); assert.equal(f.manager.status.state, 'error');
+  assert.deepEqual(f.installs, []); assert.deepEqual(f.lifecycle, []);
 });
 test('automatic selection uses fastest reachable source for both version and installer', async () => {
   const f = fixture({ available:true, proxyLatency:2, latencies:{fastgithub:25,github:25} }); await f.manager.start();
@@ -211,4 +228,45 @@ test('late probes from a previous check cannot overwrite the next check diagnost
   assert.equal(f.manager.status.channels.fastgithub.state,'checking');
   current.resolve();await tick();
   assert.equal(f.manager.status.channels.fastgithub.state,'reachable');
+});
+
+test('stop during downloading prevents automatic installation even if download completion arrives late', async () => {
+  const gate = deferred(), f = fixture({ available: true, downloadGate: gate });
+  const operation = f.manager.start(); await tick();
+  await f.manager.stop(); gate.resolve(); await operation;
+  assert.deepEqual(f.installs, []); assert.equal(f.manager.isInstalling, false);
+});
+
+test('installation remains locked throughout service shutdown and repeated requests cannot launch twice', async () => {
+  const gate = deferred(), f = fixture({ available: true, stopGate: gate });
+  await f.manager.start();
+  const operation = f.handlers['update:install'](); await tick();
+  assert.equal(f.manager.status.state, 'installing'); assert.deepEqual(f.installs, []);
+  const check = f.handlers['update:check'](null, 'github');
+  await f.handlers['update:install']();
+  await assert.rejects(f.handlers['update:set-sources'](null, 'github'), /更新进行中/);
+  gate.resolve(); await Promise.all([operation, check]);
+  await f.handlers['update:install'](); await f.handlers['update:check'](null, 'github');
+  assert.deepEqual(f.installs, [[false, true]]); assert.equal(f.downloads(), 1);
+  await assert.rejects(f.handlers['update:set-token'](null, ''), /更新进行中/);
+});
+
+for (const failure of ['stopFail', 'installFail', 'installErrorEvent']) {
+  test(`${failure} reports an installation error without quitting or claiming a download failure`, async () => {
+    const f = fixture({ available: true, [failure]: true }); await f.manager.start();
+    if (failure === 'installErrorEvent') await f.handlers['update:install']();
+    else await assert.rejects(f.handlers['update:install']());
+    assert.equal(f.manager.status.state, 'error'); assert.equal(f.manager.isInstalling, false);
+    assert.match(f.manager.status.error, /安装更新失败/); assert.doesNotMatch(f.manager.status.error, /下载.*失败|切换下载线路/);
+    assert.equal(f.lifecycle.includes('quit'), false);
+    assert.equal(f.installs.length, failure === 'stopFail' ? 0 : 1);
+  });
+}
+
+test('deferring installation keeps services running, permits later installation, and never installs on ordinary quit', async () => {
+  const f = fixture({ available: true }); await f.manager.start();
+  assert.equal(f.manager.status.state, 'ready'); assert.equal(f.manager.isInstalling, false);
+  assert.deepEqual(f.lifecycle, []); assert.deepEqual(f.installs, []);
+  await f.manager.stop(); await f.handlers['update:install']();
+  assert.deepEqual(f.installs, []); assert.equal(f.updater.autoInstallOnAppQuit, false);
 });

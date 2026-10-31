@@ -1,0 +1,6 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
+const exportsObject={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../electron/rendering-policy.ts'),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:exportsObject,process:{argv:['toolbox']}});
+const configure=exportsObject.configureRendering;
+test('default rendering leaves Chromium GPU selection and driver blocklist in control',()=>{let disabled=0;configure({disableHardwareAcceleration(){disabled++}},['toolbox']);assert.equal(disabled,0)});
+test('native disable-gpu escape hatch forces software without altering arguments',()=>{let disabled=0;const args=['toolbox','--disable-gpu'];configure({disableHardwareAcceleration(){disabled++}},args);assert.equal(disabled,1);assert.deepEqual(args,['toolbox','--disable-gpu'])});
+test('application startup applies policy and does not add forced GPU/backend flags',()=>{const source=fs.readFileSync(path.join(__dirname,'../electron/main.ts'),'utf8');assert.match(source,/configureRendering\(app\)/);assert.doesNotMatch(source,/appendSwitch\("(?:disable-gpu|disable-gpu-compositing|in-process-gpu|use-angle)"/)});

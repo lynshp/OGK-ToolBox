@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { quickEntryStorageKey, readQuickEntryPreference } from "./startup-preferences";
 import type { UpdateStatus } from "./bridge";
 import type { LayoutMode } from "./use-layout";
 import { channelName, type UpdateSource } from "./update-models";
@@ -18,7 +19,7 @@ type Props = {
 };
 
 export function SettingsPage(props: Props) {
-  const [section, setSection] = useState<"appearance" | "brand" | "about">(() => sessionStorage.getItem("ogk:github-settings") ? "about" : "appearance");
+  const [section, setSection] = useState<"appearance" | "brand" | "startup" | "about">(() => sessionStorage.getItem("ogk:github-settings") ? "about" : "appearance");
   useEffect(() => { sessionStorage.removeItem("ogk:github-settings"); }, []);
   const textOptions = scales.filter(scale => scale >= props.uiScale);
   return <div className="settings-page">
@@ -27,6 +28,7 @@ export function SettingsPage(props: Props) {
       <aside className="surface settings-nav">
         <button type="button" className={section === "appearance" ? "selected-row" : ""} onClick={() => setSection("appearance")}>外观</button>
         <button type="button" className={section === "brand" ? "selected-row" : ""} onClick={() => setSection("brand")}>自定义</button>
+        <button type="button" className={section === "startup" ? "selected-row" : ""} onClick={() => setSection("startup")}>启动与加载</button>
         <button type="button" className={section === "about" ? "selected-row" : ""} onClick={() => setSection("about")}>关于</button>
       </aside>
       <div key={section} className="settings-content">
@@ -54,12 +56,25 @@ export function SettingsPage(props: Props) {
               </article>
             </>
           : section === "brand" ? <BrandSettings title={props.sidebarTitle} onTitleChange={props.setSidebarTitle}
-              icon={props.sidebarIcon} onIconChange={props.setSidebarIcon}/> : <AboutPanel/>}
+              icon={props.sidebarIcon} onIconChange={props.setSidebarIcon}/> : section === "startup" ? <StartupSettings/> : <AboutPanel/>}
       </div>
     </div>
   </div>;
 }
 
+
+function StartupSettings() {
+  const [quickEntry, setQuickEntry] = useState(() => readQuickEntryPreference());
+  const toggle = () => {
+    const next = !quickEntry;
+    localStorage.setItem(quickEntryStorageKey, String(next));
+    setQuickEntry(next);
+  };
+  return <article className="surface settings-panel"><section className="setting-row">
+    <div><h2>默认快速进入</h2><p>开启后，下次启动直接进入工作区，资源在后台加载。关闭时等待加载完成，也可在启动页点击“快速进入”。</p></div>
+    <button type="button" className={`switch-control${quickEntry ? " is-on" : ""}`} role="switch" aria-label="默认快速进入" aria-checked={quickEntry} onClick={toggle}><i/></button>
+  </section></article>;
+}
 
 function statusLabel(status: UpdateStatus): string {
   switch (status.state) {
@@ -70,7 +85,8 @@ function statusLabel(status: UpdateStatus): string {
     case "downloading": return `正在下载更新${status.progress != null ? `（${Math.round(status.progress)}%）` : "…"}`;
     case "verifying": return "下载传输结束，正在校验安装包，请稍候…";
     case "not-available": return "已是最新版本。";
-    case "ready": return status.availableVersion ? `新版本 ${status.availableVersion} 已就绪，重启后完成更新。` : "更新已就绪，重启后完成更新。";
+    case "ready": return status.availableVersion ? `新版本 ${status.availableVersion} 已下载并校验，可选择现在安装或暂不安装。` : "更新已下载并校验，可选择现在安装或暂不安装。";
+    case "installing": return "正在安装更新，完成后将自动重启工具箱…";
     case "error": return status.error || "检查更新失败。";
     default: return "尚未检查更新。";
   }
@@ -82,7 +98,7 @@ function AboutPanel() {
   });
   const [busy, setBusy] = useState(false);
   const [source, setSource] = useState<UpdateSource>("auto");
-  const running = busy || ["checking", "available", "downloading", "verifying"].includes(status.state);
+  const running = busy || ["checking", "available", "downloading", "verifying", "installing"].includes(status.state);
   useEffect(() => {
     let active = true;
     void window.ogk.getUpdateStatus().then(value => { if (active) { setStatus(value); setSource(value.source ?? "auto"); } });
@@ -116,8 +132,7 @@ function AboutPanel() {
         ...current, state: "error",
         error: error instanceof Error ? error.message : "安装更新失败。"
       }));
-      setBusy(false);
-    }
+    } finally { setBusy(false); }
   };
   return <article className="surface settings-panel about-panel">
     <section>
@@ -135,8 +150,9 @@ function AboutPanel() {
       </div>}
       <div className="update-actions">
         <button type="button" onClick={() => void check()} disabled={running || status.state === "unsupported"}>{running ? "更新处理中…" : "检查更新"}</button>
-        <button type="button" onClick={() => void install()} disabled={busy || status.state !== "ready"}>重启并安装</button>
+        <button type="button" onClick={() => void install()} disabled={busy || status.state !== "ready"}>{status.state === "installing" ? "正在安装…" : "安装并重启"}</button>
       </div>
+      <p>发现新版本后会自动下载并提示。确认安装后，工具箱会关闭，安装完成后自动重新打开。</p>
       <p className="update-community">加入群聊：827579852获取更新。</p>
       {!!status.diagnostics?.length && <details className="update-diagnostics">
         <summary>诊断详情</summary>

@@ -41,6 +41,8 @@ function expressionList(modelId, count) {
 
 localStorage.setItem("ogk-toolbox.game-root.v1", gameRoot);
 window.ogk = {
+  getUpdateStatus: async () => ({ packaged: false, currentVersion: '1.1.10', state: 'unsupported', hasToken: false }),
+  onUpdateStatus: () => () => {},
   cachedScan: async () => snapshot(),
   scan: async () => { scanCount++; return snapshot(); },
   librarySummary: async () => ({ ...summary }),

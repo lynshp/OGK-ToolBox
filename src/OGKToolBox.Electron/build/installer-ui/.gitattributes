@@ -1,0 +1,2 @@
+# The manifest hashes the exact C source bytes; preserve LF on Windows checkout.
+ogk-installer-ui.c text eol=lf

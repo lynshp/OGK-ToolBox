@@ -61,4 +61,37 @@ public sealed class SegatoolsIo4DefaultsTests
         if (original.Contains("; keep")) Assert.Contains("; keep this comment", text);
         if (original.Contains(";enable=0")) Assert.Contains(";enable=0", text);
     }
+
+    [Fact]
+    public async Task UnreadableSegatoolsDoesNotTriggerDefaultsOrBackupsAndCanBeRetried()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var installation = new GameInstallation(temp.Path);
+        Directory.CreateDirectory(installation.BaseGameDataPath);
+        Directory.CreateDirectory(installation.BaseAssetsPath);
+        var registry = new InstallationRegistry(new GameInstallationValidator(), new LocalFileSystem());
+        var session = registry.Register(temp.Path);
+        var service = new ConfigurationApplicationService(registry, new OpaqueIdService(new byte[32]),
+            new GameConfigurationInspector(), new GameConfigurationEditor(), new ConfigurationBackupStore(),
+            new ModManager(), new InstallationFileCatalog());
+        var path = Path.Combine(temp.Path, "segatools.ini");
+        const string original = "[dns]\ndefault=example.invalid\n";
+        await File.WriteAllTextAsync(path, original, token);
+        using (var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var view = await service.InspectAsync(session.Id, token);
+            var file = Assert.Single(view.Files, item => item.Kind == GameConfigurationFileKind.SegaTools);
+            Assert.NotNull(file.ReadError);
+            Assert.True(file.Exists);
+            Assert.Empty(file.Entries);
+            Assert.False(Directory.Exists(installation.ConfigurationBackupPath)
+                && Directory.EnumerateFiles(installation.ConfigurationBackupPath, "*", SearchOption.AllDirectories).Any());
+        }
+        Assert.Equal(original, await File.ReadAllTextAsync(path, token));
+        var recovered = await service.InspectAsync(session.Id, token);
+        var ready = Assert.Single(recovered.Files, item => item.Kind == GameConfigurationFileKind.SegaTools);
+        Assert.Null(ready.ReadError);
+        Assert.Contains(ready.Entries, entry => entry.Section == "io4" && entry.Key == "enable" && entry.IsPresent);
+    }
 }

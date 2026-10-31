@@ -32,7 +32,7 @@ public sealed class ConfigurationApplicationService(
         var mu3 = snapshot.Files.FirstOrDefault(file => file.Kind == GameConfigurationFileKind.Mu3);
         return new(installationId, snapshot.HookVersion,
             snapshot.Files.Select(file => new ConfigurationFileView(file.Kind, file.DisplayName, file.Exists,
-                file.EncodingName, file.NewLineName, file.LastWriteTime, file.Size, file.Entries, file.ContentHash)).ToArray(),
+                file.EncodingName, file.NewLineName, file.LastWriteTime, file.Size, file.Entries, file.ContentHash, file.ReadError)).ToArray(),
             snapshot.Mods.Select(mod => new InstalledModView(
                 ids.Create("mod", installationId, ((int)mod.Kind).ToString(),
                     Path.GetRelativePath(session.Installation.RootPath, mod.Path)),
@@ -49,7 +49,7 @@ public sealed class ConfigurationApplicationService(
         CancellationToken cancellationToken)
     {
         var file = snapshot.Files.FirstOrDefault(item => item.Kind == GameConfigurationFileKind.SegaTools);
-        if (file is null or { Exists: false }) return snapshot;
+        if (file is null or { Exists: false } || file.ReadError is not null) return snapshot;
 
         var edits = file.Entries
             .Where(entry => !entry.IsPresent && IsAutoAddedSegatoolsOption(entry.Section, entry.Key))

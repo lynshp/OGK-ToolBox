@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage } from "electron";
+import { app, ipcMain, safeStorage } from "electron";
 import { autoUpdater } from "electron-updater";
 import fs from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
@@ -17,7 +17,6 @@ type Hooks = {
   stopSidecar(): Promise<void>;
   stopController(): Promise<void>;
   beginInstallQuit(): void;
-  getWindow(): BrowserWindow | undefined;
 };
 
 export class UpdateManager {
@@ -30,7 +29,6 @@ export class UpdateManager {
     channels: { fastgithub: { state: "unknown" }, github: { state: "unknown" } }, diagnostics: []
   };
   private installing = false;
-  private promptedVersion?: string;
   private configured = false;
   private readonly fastGithub = fastGithubManager;
   private operation?: Promise<UpdateStatus>;
@@ -89,6 +87,11 @@ export class UpdateManager {
       });
     });
     autoUpdater.on("error", error => {
+      if (this.installing) {
+        this.installing = false;
+        this.patch({ state: "error", error: `安装更新失败：${mapUpdateError(safeUpdateError(error, this.diagnosticToken))}` });
+        return;
+      }
       // The awaited operation handles failures and fallback exactly once.
       if (!this.operation) this.patch({ state: "error", error: mapUpdateError(safeUpdateError(error, this.diagnosticToken)) });
     });
@@ -100,13 +103,13 @@ export class UpdateManager {
     ipcMain.handle("app:get-version", () => app.getVersion());
     ipcMain.handle("update:status", () => this.status);
     ipcMain.handle("update:set-sources", async (_event, source: UpdateSource, downloadSource: DownloadSource = "auto") => {
-      if (this.operation) throw new Error("应用更新进行中，请完成后再修改来源。");
+      if (this.operation || this.installing) throw new Error("应用更新进行中，请完成后再修改来源。");
       await githubSources.save(source, downloadSource);
       this.patch({ source, downloadSource });
       return this.status;
     });
     ipcMain.handle("update:set-token", async (_event, token: unknown) => {
-      if (this.operation) throw new Error("更新进行中，请完成后再修改令牌。");
+      if (this.operation || this.installing) throw new Error("更新进行中，请完成后再修改令牌。");
       if (typeof token !== "string") throw new Error("更新令牌无效。");
       await this.writeToken(token.trim());
       this.status.hasToken = Boolean(token.trim());
@@ -246,8 +249,7 @@ export class UpdateManager {
         try {
           await autoUpdater.downloadUpdate(this.downloadCancellation);
           if (this.getStatusState() !== "ready") throw new Error("下载结束但未收到安装包校验成功状态");
-          this.record("安装包已校验，可重启安装");
-          if (!this.stopped) void this.promptInstall(this.status.availableVersion);
+          this.record("安装包已校验，等待确认安装；可选择暂不安装继续使用");
         } catch (error) {
           const detail = safeUpdateError(error, token);
           this.record(`${downloadLabel} · ${this.status.phase}失败：${detail}`);
@@ -274,18 +276,21 @@ export class UpdateManager {
   }
 
   private async install(): Promise<void> {
-    if (this.installing) return;
+    if (this.installing || this.stopped) return;
     if (this.status.state !== "ready") throw new Error("还没有下载完成的更新。");
     this.installing = true;
+    this.patch({ state: "installing", phase: "安装更新并重启工具箱", error: undefined });
     try {
       await this.fastGithub.disable();
       await this.hooks.stopController();
       await this.hooks.stopSidecar();
-      this.hooks.beginInstallQuit();
+      // Show our NSIS update progress page, then reopen the installed version.
       autoUpdater.quitAndInstall(false, true);
+      // quitAndInstall can emit an error synchronously instead of throwing.
+      if (this.installing) this.hooks.beginInstallQuit();
     } catch (error) {
       this.installing = false;
-      this.patch({ state: "error", error: mapUpdateError(error) });
+      this.patch({ state: "error", error: `安装更新失败：${mapUpdateError(safeUpdateError(error, this.diagnosticToken))}` });
       throw error;
     }
   }
@@ -295,22 +300,6 @@ export class UpdateManager {
     ++this.probeGeneration;
     this.downloadCancellation?.cancel();
     await this.fastGithub.disable();
-  }
-
-  private async promptInstall(version?: string): Promise<void> {
-    if (!version || this.promptedVersion === version) return;
-    const window = this.hooks.getWindow();
-    if (!window || window.isDestroyed()) return;
-    this.promptedVersion = version;
-    const result = await dialog.showMessageBox(window, {
-      type: "info",
-      buttons: ["立即重启", "稍后"],
-      defaultId: 0,
-      cancelId: 1,
-      title: "更新已就绪",
-      message: `新版本 ${version} 已就绪，重启后完成更新。`
-    });
-    if (result.response === 0) await this.install();
   }
 
   private configureFeed(feed: UpdateFeed, token?: string): void {

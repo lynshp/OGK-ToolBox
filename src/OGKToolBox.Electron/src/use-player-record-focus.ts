@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { playerRecordFocusEvent } from "./use-player-best-reveal";
 
 const revealDistance = 180;
 
@@ -55,6 +56,7 @@ export function usePlayerRecordFocus(identity: string, enabled: boolean) {
       const next = Math.max(0, Math.min(1, value)), nextOffset = revealOffset;
       if (next === progress && nextOffset === offset) return;
       if (next !== progress) {
+        list.dispatchEvent(new CustomEvent(playerRecordFocusEvent, { detail: { from: progress, to: next } }));
         progress = next;
         for (const node of focusNodes) node.style.setProperty("--player-focus", String(progress));
       }

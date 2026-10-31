@@ -1943,6 +1943,7 @@ body { min-width: 0; }
 }
 
 .app.boot-ready > .boot-loading-screen {
+  display: none;
   visibility: hidden;
   opacity: 0;
   pointer-events: none;

@@ -12,4 +12,8 @@
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" />
     <PackageReference Include="StbImageWriteSharp" />
   </ItemGroup>
+  <Target Name="WarnAcceptedImageSharpRisks" BeforeTargets="CollectPackageReferences;PrepareForBuild"
+          Condition="'$(ImageSharpVersion)' == '3.1.11'">
+    <Warning Code="OGKSEC001" Text="ImageSharp 3.1.11: six known dependency advisories are ACCEPTED, NOT FIXED for v1.2.0. See docs/KNOWN-DEPENDENCY-RISKS.md. Other NuGet audit findings remain errors." />
+  </Target>
 </Project>

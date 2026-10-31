@@ -210,10 +210,11 @@ if (!process.versions.electron) {
       await chart(2);await picker('乐曲排序','score');
       assert.deepEqual(await rowIds(),[202,101,606,303,505,404]);
       assert.equal(await evaluate(`document.querySelector('[data-music-id="00101"] .music-row-score').textContent`),'EXPERT841,927');
-      assert.equal(await evaluate(`document.querySelector('[data-music-id="303"] .music-row-score').textContent`),'MASTER1,007,000FCFBAB');
+      assert.equal(await evaluate(`document.querySelector('[data-music-id="303"] .music-row-score').textContent`),'MASTER1,007,000FBAB');
       assert.equal(await evaluate(`document.querySelector('[data-music-id="505"] .score-achievements').textContent`),'FB');
       await press('[data-music-id="303"]');await chart(3);
-      assert.equal(await evaluate(`document.querySelector('.music-tech-score .score-achievements').textContent`),'FCFBAB');
+      assert.equal(await evaluate(`document.querySelector('.music-tech-score .score-achievements').textContent`),'FBAB');
+      assert.equal(await evaluate(`document.querySelectorAll('.music-layout .score-achievement-medal').length`),0,'music achievements keep their original text labels');
       await snap('music-achievements-light');
       await press('[data-music-id="505"]');await chart(0);
       assert.equal(await evaluate(`document.querySelector('.music-tech-score .score-achievements').textContent`),'FB');

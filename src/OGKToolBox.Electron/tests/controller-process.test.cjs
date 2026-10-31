@@ -80,3 +80,59 @@ test('process manager shares teardown and delays concurrent start until old stat
   assert.equal(starts, 1); assert.equal(manager.getStatus().state, 'ready');
   await manager.stop();
 });
+
+test('mapping routes validate targets and never start an unavailable or legacy Host', async () => {
+  const manager = new ControllerModuleManager();
+  manager.start = async () => { throw new Error('must not start'); };
+  assert.equal((await manager.mappingStart()).status, 'Rejected');
+  manager.status = { state: 'ready' };
+  manager.snapshot = { ...emptyControllerSnapshot(), capabilities: { keyMapping: true }, keyMapping: { sessionId: 'session' } };
+  const calls = [];
+  manager.command = async (...args) => { calls.push(args); return { status: 'Accepted' }; };
+  await manager.execute({ name: 'mapping-start', restoreDefaults: false });
+  await manager.execute({ name: 'mapping-target', sessionId: 'session', usage: 0xe5, pressed: true });
+  await manager.mappingFinish('session'); await manager.mappingCancel('session'); await manager.mappingRenew('session');
+  assert.deepEqual(calls.map(call => call[0]), ['mapping-start', 'mapping-target', 'mapping-finish', 'mapping-cancel', 'mapping-renew'].map(name => `/api/v1/commands/${name}`));
+  assert.equal(calls.every(call => call[2] === false), true);
+  assert.deepEqual({ ...calls[1][1] }, { sessionId: 'session', usage: 0xe5, pressed: true });
+  assert.equal((await manager.mappingRenew('stale')).status, 'Rejected');
+  await assert.rejects(manager.mappingTarget('session', 0x74, true), /usage/);
+  await assert.rejects(manager.mappingTarget('session', 4.2, true), /usage/);
+  await assert.rejects(manager.mappingTarget('session', 4, 1), /pressed/);
+  assert.equal(calls.length, 5);
+});
+
+test('Pico lighting retains an omitted reactive flag and forwards explicit values and black preset', async () => {
+  const manager = new ControllerModuleManager(), bodies = [];
+  manager.command = async (_path, body) => { bodies.push(body); };
+  const request = { brightness: 100, groundR: 1, groundG: 2, groundB: 3, sideR: 4, sideG: 5, sideB: 6, cabPreset: 3, cabGameMapping: false };
+  await manager.setPicoLighting(request);
+  await manager.setPicoLighting({ ...request, cabReactive: true });
+  await manager.setPicoLighting({ ...request, cabReactive: false });
+  assert.equal(Object.hasOwn(bodies[0], 'cabReactive'), false);
+  assert.equal(bodies[0].cabPreset, 3);
+  assert.equal(bodies[1].cabReactive, true); assert.equal(bodies[2].cabReactive, false);
+});
+
+test('active mapping gets a bounded graceful exit budget long enough for Host save and resume', async () => {
+  const { EventEmitter } = require('node:events');
+  for (const [phase, expected] of [['Saving', 9500], ['Ending', 9500], ['Idle', 1000]]) {
+    const child = new EventEmitter(); child.exitCode = null;
+    const deadlines = []; let forced = 0;
+    child.kill = () => { forced++; };
+    const { ControllerModuleManager: Manager } = load('electron/controller-module-manager.ts', {
+      electron: { app: { isPackaged: false } }
+    }, { setTimeout: (callback, milliseconds) => {
+      deadlines.push(milliseconds);
+      const timer = setTimeout(callback, 100);
+      setImmediate(() => { child.exitCode = 0; child.emit('exit', 0); });
+      return timer;
+    } });
+    const manager = new Manager();
+    manager.snapshot = { ...emptyControllerSnapshot(), keyMapping: { phase } };
+    manager.requestTo = async () => {};
+    await manager.terminateChild(child, 'http://127.0.0.1:12345');
+    assert.deepEqual(deadlines, [expected]);
+    assert.equal(forced, 0);
+  }
+});

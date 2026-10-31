@@ -145,3 +145,25 @@ test('a failed HTTP bind closes an already started adapter', async () => {
     assert.equal(released, 1);
   } finally { await new Promise(resolve => occupied.close(resolve)); }
 });
+
+test('SDK rejects unsupported mapping and validates optional mapping commands', async t => {
+  const calls = [];
+  const legacy = await session({ ...example, command: async (...args) => { calls.push(args); return { status: 'Accepted' }; } });
+  t.after(() => legacy.stop());
+  assert.equal((await (await legacy.call('mapping-start', { restoreDefaults: false })).json()).status, 'Rejected');
+  assert.equal(calls.length, 0);
+  const provider = await session({ ...example,
+    snapshot: () => ({ ...example.snapshot(), capabilities: { ...example.snapshot().capabilities, keyMapping: true } }),
+    command: async (name, body) => { calls.push([name, body]); return { status: 'Accepted' }; }
+  });
+  t.after(() => provider.stop());
+  assert.equal((await provider.call('mapping-start', { restoreDefaults: 'false' })).status, 400);
+  assert.equal((await provider.call('mapping-finish', { sessionId: '' })).status, 400);
+  assert.equal((await provider.call('mapping-target', { sessionId: 's', usage: 0xe8, pressed: true })).status, 400);
+  for (const name of ['mapping-start', 'mapping-target', 'mapping-finish', 'mapping-cancel', 'mapping-renew']) {
+    const body = name === 'mapping-start' ? { restoreDefaults: false } : name === 'mapping-target' ? { sessionId: 's', usage: 0xe5, pressed: true } : { sessionId: 's' };
+    assert.equal((await (await provider.call(name, body)).json()).status, 'Accepted');
+  }
+  assert.equal(calls.length, 5);
+  assert.equal(calls[1][1].usage, 0xe5);
+});

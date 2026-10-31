@@ -108,9 +108,8 @@ public sealed class GameConfigurationEditorTests
         Assert.False(concurrent.CanSave);
         Assert.Contains(concurrent.ValidationErrors, error => error.Contains("其他程序"));
 
-        var json = Assert.Single(snapshot.Files, file => file.Kind == GameConfigurationFileKind.ConfigClient);
-        var jsonPreview = await editor.PreviewAsync(installation, json.Kind,
-            [new(0, "/enabled", "true", "false")], json.ContentHash, token);
+        var jsonPreview = await editor.PreviewAsync(installation, GameConfigurationFileKind.ConfigClient,
+            [new(0, "/enabled", "true", "false")], string.Empty, token);
         Assert.False(jsonPreview.CanSave);
         Assert.Contains(jsonPreview.ValidationErrors, error => error.Contains("JSON 配置目前只读"));
     }

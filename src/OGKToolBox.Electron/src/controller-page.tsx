@@ -3,6 +3,8 @@ import type { CSSProperties, ReactElement, ReactNode } from "react";
 import type { ControllerCommandResult, ControllerModuleStatus, ControllerSnapshot, HallRequest, LeverRequest, PicoLightingRequest } from "./controller-models";
 import "./controller-page.css";
 import { PencilCheckIcon, PencilCloseIcon, PencilGamepadIcon } from "./pencil-icons";
+import { mappingActive, mappingButtonLabel, mappingSlots, readerStatusLabel } from "./controller-mapping";
+import { FirmwareMappingControl, useFirmwareMapping } from "./controller-mapping-ui";
 
 const emptySnapshot = (): ControllerSnapshot => ({
   sequence: 0, sampledAt: new Date().toISOString(), state: "Searching", error: null,
@@ -198,11 +200,12 @@ const lightingFromDeviceConfig = (snapshot: ControllerSnapshot): PicoLightingReq
   sideG: snapshot.deviceConfig.sideColor[1] ?? 0,
   sideB: snapshot.deviceConfig.sideColor[2] ?? 0,
   cabPreset: snapshot.deviceConfig.cabPreset,
-  cabGameMapping: snapshot.deviceConfig.cabGameMapping
+  cabGameMapping: snapshot.deviceConfig.cabGameMapping,
+  cabReactive: snapshot.deviceConfig.cabReactive
 });
 const sameLighting = (left: PicoLightingRequest, right: PicoLightingRequest) =>
   left.brightness === right.brightness && left.groundR === right.groundR && left.groundG === right.groundG && left.groundB === right.groundB &&
-  left.sideR === right.sideR && left.sideG === right.sideG && left.sideB === right.sideB && left.cabPreset === right.cabPreset && left.cabGameMapping === right.cabGameMapping;
+  left.sideR === right.sideR && left.sideG === right.sideG && left.sideB === right.sideB && left.cabPreset === right.cabPreset && left.cabGameMapping === right.cabGameMapping && left.cabReactive === right.cabReactive;
 type ControllerGlyphName = "push_pin" | "memory" | "tune" | "sensors" | "monitoring" | "usb_off" | "usb" | "power" | "refresh";
 const controllerGlyphPaths: Record<ControllerGlyphName, string> = {
   push_pin: "M23 12c0-6.08-4.92-11-11-11-6.08 0-11 4.92-11 11 0 6.08 4.92 11 11 11 6.08 0 11-4.92 11-11z m-13.11-5.45c-0.81 0.48-1.43 1.23-1.74 2.12-0.19 0.52 0.09 1.09 0.61 1.27 0.52 0.19 1.09-0.09 1.27-0.61 0.16-0.44 0.47-0.82 0.88-1.06 0.4-0.24 0.88-0.33 1.35-0.25 0.46 0.08 0.89 0.33 1.19 0.69 0.3 0.36 0.47 0.82 0.47 1.29 0 0.47-0.37 0.96-1.05 1.42-0.32 0.21-0.64 0.37-0.89 0.48-0.12 0.05-0.22 0.09-0.29 0.12-0.03 0.01-0.06 0.02-0.07 0.03l-0.02 0c-0.52 0.18-0.8 0.74-0.63 1.27 0.18 0.52 0.74 0.8 1.27 0.63 0 0 0 0 0 0 0.01 0 0.01-0.01 0.01-0.01 0.01 0 0.02 0 0.04-0.01 0.03-0.01 0.07-0.02 0.12-0.04 0.09-0.04 0.23-0.09 0.38-0.16 0.32-0.14 0.75-0.36 1.18-0.65 0.82-0.54 1.95-1.55 1.95-3.08 0-0.94-0.33-1.86-0.94-2.58-0.61-0.72-1.45-1.21-2.38-1.37-0.93-0.16-1.89 0.02-2.71 0.5z m2.12 9.45l-0.01 0c-0.55 0-1 0.45-1 1 0 0.55 0.45 1 1 1l0.01 0c0.55 0 1-0.45 1-1 0-0.55-0.45-1-1-1z m8.99-4c0 4.97-4.03 9-9 9-4.97 0-9-4.03-9-9 0-4.97 4.03-9 9-9 4.97 0 9 4.03 9 9z",
@@ -286,6 +289,10 @@ function ControllerWorkspace({ gameRoot = "", onConfigurationChanged, controller
   const releaseAll = useCallback(() => { void window.ogk.controllerReleaseAll().catch(() => {}); }, []);
   const connected = moduleStatus.state === "ready" && isOnline(snapshot);
   const keyboardOnly = !connected && keyboardInputEnabled;
+  const mapping = useFirmwareMapping(snapshot, command, connected);
+  const configurationLocked = useRef(mapping.busy);
+  configurationLocked.current = mapping.busy;
+  const configurationCommand: ControllerCommandInvoker = (task, options) => configurationLocked.current || mappingActive(cachedControllerSnapshot) ? Promise.resolve(undefined) : command(task, options);
   const connectedDeviceName = snapshot.identity.kind === "Leonardo" ? "NYAGEKI" : snapshot.identity.kind === "Pico" ? "LUXIS" :
     snapshot.identity.kind === "SimGEKI" ? "SimGEKI" : snapshot.identity.kind === "IO4Compatible" ? "IO4" : null;
 
@@ -513,10 +520,10 @@ function ControllerWorkspace({ gameRoot = "", onConfigurationChanged, controller
        ["R_Side", keyboardMouse ? keyboardLabel("R_Side", "R-CLK") : "SIDE", snapshot.input.rightSide || (keyboardOnly && keyboardHeldKeys.has("R_Side")), "right-side", keyboardMouse ? null : "j"]
     ] as const;
   }, [connected, keyboardInputEnabled, keyboardOnly, keyboardHeldKeys, keyboardBindings, snapshot.deviceConfig.isKmMode, snapshot.input]);
-  const press = (key: string, event: React.PointerEvent<HTMLButtonElement>) => { if (!snapshot.capabilities.virtualKeys) return; event.currentTarget.setPointerCapture(event.pointerId); void command(() => window.ogk.controllerVirtualKey(key, true)); };
-  const release = (key: string) => { if (snapshot.capabilities.virtualKeys) void command(() => window.ogk.controllerVirtualKey(key, false)); };
-  const pressFromKeyboard = (key: string, event: React.KeyboardEvent<HTMLButtonElement>) => { if (event.repeat || !snapshot.capabilities.virtualKeys) return; event.preventDefault(); void command(() => window.ogk.controllerVirtualKey(key, true)); };
-  const releaseFromKeyboard = (key: string, event: React.KeyboardEvent<HTMLButtonElement>) => { if (!snapshot.capabilities.virtualKeys) return; event.preventDefault(); void command(() => window.ogk.controllerVirtualKey(key, false)); };
+  const press = (key: string, event: React.PointerEvent<HTMLButtonElement>) => { if (!snapshot.capabilities.virtualKeys || configurationLocked.current) return; event.currentTarget.setPointerCapture(event.pointerId); void configurationCommand(() => window.ogk.controllerVirtualKey(key, true)); };
+  const release = (key: string) => { if (snapshot.capabilities.virtualKeys) void configurationCommand(() => window.ogk.controllerVirtualKey(key, false)); };
+  const pressFromKeyboard = (key: string, event: React.KeyboardEvent<HTMLButtonElement>) => { if (event.repeat || !snapshot.capabilities.virtualKeys || configurationLocked.current) return; event.preventDefault(); void configurationCommand(() => window.ogk.controllerVirtualKey(key, true)); };
+  const releaseFromKeyboard = (key: string, event: React.KeyboardEvent<HTMLButtonElement>) => { if (!snapshot.capabilities.virtualKeys) return; event.preventDefault(); void configurationCommand(() => window.ogk.controllerVirtualKey(key, false)); };
   const rescan = () => {
     if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
     refreshStartedAt.current = Date.now();
@@ -622,12 +629,12 @@ function ControllerWorkspace({ gameRoot = "", onConfigurationChanged, controller
   return <div className={`controller-page ${connected ? "is-connected" : "is-disconnected"} ${keyboardOnly ? "is-keyboard-input" : ""} ${configurationReadbackPending ? "is-config-readback" : ""}`}>
      <div className="controller-page-header">
        <div><h1 key={connected ? "connected" : keyboardOnly ? "keyboard-input" : "disconnected"}>控制器</h1><p>{connected ? "Signal-first tuning console · 1440 × 900" : keyboardOnly ? "已启用 Segatools 键盘输入 · 未连接硬件控制器" : "未检测到兼容控制器 · 请连接设备后重新扫描"}</p></div>
-       <div className="controller-page-actions"><ControllerDeviceSelector status={moduleStatus} command={command} />{connected ? <button type="button" className="controller-refresh" disabled={refreshing} onClick={rescan}>刷新设备</button> : <span className={`connection-chip ${keyboardOnly ? "is-keyboard-input" : ""}`}><i />{keyboardOnly ? "键盘输入" : "未连接"}</span>}</div>
+       <div className="controller-page-actions"><ControllerDeviceSelector status={moduleStatus} command={configurationCommand} disabled={mapping.busy} />{connected ? <button type="button" className="controller-refresh" disabled={refreshing || mapping.busy} onClick={rescan}>刷新设备</button> : <span className={`connection-chip ${keyboardOnly ? "is-keyboard-input" : ""}`}><i />{keyboardOnly ? "键盘输入" : "未连接"}</span>}</div>
      </div>
      {keyboardInputNotice && <div className="controller-config-toast" role="status" aria-live="polite">{keyboardInputNotice}</div>}
      {connected || keyboardOnly ? <>
        <div className={`controller-transition-shell ${transitionLoading ? "is-loading" : "is-ready"}`} aria-busy={transitionLoading}>
-        <div className="controller-transition-content"><InputMonitor snapshot={keyboardMonitorSnapshot} virtualButtons={virtualButtons} keyboardHeldKeys={keyboardHeldKeys} keyboardBindings={keyboardBindings} keyboardInputOnly={keyboardOnly} onPress={press} onRelease={release} onPressKeyboard={pressFromKeyboard} onReleaseKeyboard={release} onReleaseAll={releaseAll} inspectorTab={inspectorTab} onInspectorTab={setInspectorTab} command={command} /><ControllerAccordionsV2 snapshot={keyboardMonitorSnapshot} command={command} disabled={keyboardOnly} keyboardInputOnly={keyboardOnly} /></div>
+        <div className="controller-transition-content"><InputMonitor snapshot={keyboardMonitorSnapshot} mappingControl={connected ? <FirmwareMappingControl snapshot={snapshot} mapping={mapping} /> : undefined} locked={mapping.busy} virtualButtons={virtualButtons} keyboardHeldKeys={keyboardHeldKeys} keyboardBindings={keyboardBindings} keyboardInputOnly={keyboardOnly} onPress={press} onRelease={release} onPressKeyboard={pressFromKeyboard} onReleaseKeyboard={release} onReleaseAll={releaseAll} inspectorTab={inspectorTab} onInspectorTab={setInspectorTab} command={configurationCommand} /><ControllerAccordionsV2 snapshot={keyboardMonitorSnapshot} command={configurationCommand} disabled={keyboardOnly || mapping.busy} keyboardInputOnly={keyboardOnly} /></div>
       <div className="controller-transition-skeleton"><ControllerSkeleton /></div>
       </div>
     </> : pageLoading ? <ControllerSkeleton /> : <DisconnectedWorkspace snapshot={snapshot} moduleStatus={moduleStatus} onRescan={rescan} onRestart={restart} keyboardInputEnabled={keyboardInputEnabled} keyboardInputBusy={keyboardInputBusy} keyboardInputError={keyboardInputError} gameRootAvailable={Boolean(resolvedGameRoot)} onKeyboardInputChange={setKeyboardInput} />}
@@ -638,8 +645,8 @@ function ControllerWorkspace({ gameRoot = "", onConfigurationChanged, controller
 
 type VirtualButton = readonly [string, string, boolean, string, string | null];
 
-export function ControllerDeviceSelector({ status, command }: {
-  status: ControllerModuleStatus; command: ControllerCommandInvoker;
+export function ControllerDeviceSelector({ status, command, disabled = false }: {
+  status: ControllerModuleStatus; command: ControllerCommandInvoker; disabled?: boolean;
 }): ReactElement | null {
   const [selecting, setSelecting] = useState(false);
   const [error, setError] = useState("");
@@ -657,7 +664,7 @@ export function ControllerDeviceSelector({ status, command }: {
     </b>
   </span>;
   const select = async (backendId: string, fromKeyboard: boolean) => {
-    if (selecting || selectionPending.current) return;
+    if (disabled || selecting || selectionPending.current) return;
     selectionPending.current = true;
     setSelecting(true); setError("");
     try {
@@ -677,7 +684,7 @@ export function ControllerDeviceSelector({ status, command }: {
     <div className="controller-supported-devices controller-device-selector" role="group" aria-label="切换控制器" aria-busy={selecting}>
       {devices.map(backend => <button type="button" key={backend.id} title={backend.displayLabel} data-backend-id={backend.id}
         className={`controller-supported-device${backend.selected ? " is-connected" : ""}`} aria-pressed={backend.selected}
-        disabled={selecting} onClick={event => { if (!backend.selected) void select(backend.id, event?.detail === 0); }}>
+        disabled={disabled || selecting} onClick={event => { if (!backend.selected) void select(backend.id, event?.detail === 0); }}>
         <span className="controller-device-label">{backend.displayLabel}</span>
       </button>)}
     </div>
@@ -715,9 +722,9 @@ export function ControllerModeControl({ snapshot, command, readOnly = false }: {
   </div>;
 }
 
-function InputMonitor({ snapshot, virtualButtons, keyboardHeldKeys, keyboardBindings, keyboardInputOnly = false, onPress, onRelease, onPressKeyboard, onReleaseKeyboard, onReleaseAll, inspectorTab, onInspectorTab, command }: { snapshot: ControllerSnapshot; virtualButtons: readonly VirtualButton[]; keyboardHeldKeys: ReadonlySet<string>; keyboardBindings: Readonly<Record<string, KeyboardBinding>>; keyboardInputOnly?: boolean; onPress(key: string, event: React.PointerEvent<HTMLButtonElement>): void; onRelease(key: string): void; onPressKeyboard(key: string, event: React.KeyboardEvent<HTMLButtonElement>): void; onReleaseKeyboard(key: string, event: React.KeyboardEvent<HTMLButtonElement>): void; onReleaseAll(): void; inspectorTab: "info" | "magnetic"; onInspectorTab(tab: "info" | "magnetic"): void; command: ControllerCommandInvoker }): ReactElement {
+function InputMonitor({ snapshot, mappingControl, locked = false, virtualButtons, keyboardHeldKeys, keyboardBindings, keyboardInputOnly = false, onPress, onRelease, onPressKeyboard, onReleaseKeyboard, onReleaseAll, inspectorTab, onInspectorTab, command }: { snapshot: ControllerSnapshot; mappingControl?: ReactNode; locked?: boolean; virtualButtons: readonly VirtualButton[]; keyboardHeldKeys: ReadonlySet<string>; keyboardBindings: Readonly<Record<string, KeyboardBinding>>; keyboardInputOnly?: boolean; onPress(key: string, event: React.PointerEvent<HTMLButtonElement>): void; onRelease(key: string): void; onPressKeyboard(key: string, event: React.KeyboardEvent<HTMLButtonElement>): void; onReleaseKeyboard(key: string, event: React.KeyboardEvent<HTMLButtonElement>): void; onReleaseAll(): void; inspectorTab: "info" | "magnetic"; onInspectorTab(tab: "info" | "magnetic"): void; command: ControllerCommandInvoker }): ReactElement {
   const input = snapshot.input;
-  const virtualInput = !keyboardInputOnly && snapshot.capabilities.virtualKeys;
+  const virtualInput = !locked && !mappingActive(snapshot) && !keyboardInputOnly && snapshot.capabilities.virtualKeys;
   const special = [["Test", keyboardInputOnly ? keyboardBindings.Test?.label ?? "TEST" : "TEST", input.test || (keyboardInputOnly && keyboardHeldKeys.has("Test")), " "], ["Service", keyboardInputOnly ? keyboardBindings.Service?.label ?? "SERVICE" : "SERVICE", input.service || (keyboardInputOnly && keyboardHeldKeys.has("Service")), "Enter"], ["Both", "BOTH", (input.test || (keyboardInputOnly && keyboardHeldKeys.has("Test"))) && (input.service || (keyboardInputOnly && keyboardHeldKeys.has("Service"))), ""]] as const;
   const magneticAvailable = snapshot.identity.kind === "Pico" && (snapshot.capabilities.hallConfiguration || isPicoConfigSyncing(snapshot));
   const activeInspectorTab = inspectorTab === "magnetic" && magneticAvailable ? "magnetic" : "info";
@@ -725,22 +732,23 @@ function InputMonitor({ snapshot, virtualButtons, keyboardHeldKeys, keyboardBind
     <div className="monitor-topbar"><span className="monitor-pin"><ControllerGlyph name="push_pin" /></span><h2>主监视器</h2><span className="monitor-topbar-spacer" /></div>
     <div className="monitor-body">
       <div className="signal-canvas">
-        <div className="monitor-hardware-header"><span className={`monitor-online-badge ${keyboardInputOnly ? "is-keyboard-input" : ""}`} title={keyboardInputOnly ? "Segatools 键盘输入已启用" : snapshot.capabilities.bootloader ? "双击进入 Bootloader" : undefined} onDoubleClick={() => { if (!keyboardInputOnly && snapshot.capabilities.bootloader) void command(() => window.ogk.controllerBootloader()); }}><i />{keyboardInputOnly ? "KEYBOARD INPUT" : `${controllerDisplayName(snapshot)} ONLINE`}</span><span className="monitor-header-spacer" /></div>
+        <div className="monitor-hardware-header"><span className={`monitor-online-badge ${keyboardInputOnly ? "is-keyboard-input" : ""}`} title={keyboardInputOnly ? "Segatools 键盘输入已启用" : !locked && snapshot.capabilities.bootloader ? "双击进入 Bootloader" : undefined} onDoubleClick={() => { if (!locked && !keyboardInputOnly && snapshot.capabilities.bootloader) void command(() => window.ogk.controllerBootloader()); }}><i />{keyboardInputOnly ? "KEYBOARD INPUT" : `${controllerDisplayName(snapshot)} ONLINE`}</span><span className="monitor-header-spacer" /></div>
         <div className="analog-lever-monitor"><span className="lever-end left">L</span><span className="lever-end right">R</span><b>{snapshot.deviceConfig.isKmMode ? "MOUSE X-AXIS" : "ANALOG LEVER"}</b><div className="analog-track" style={sliderPositionStyle(leverPercent(snapshot.input.mappedLever))}><i /></div></div>
         <div className="controller-button-layout">
-           {virtualButtons.map(([key, label, active, placement, shortcut]) => <button type="button" key={key} disabled={!keyboardInputOnly && !virtualInput} className={`controller-key ${placement} ${active ? "is-held" : ""}`} style={keyboardInputOnly ? undefined : monitorKeyStyle(snapshot, placement)} aria-pressed={active} aria-keyshortcuts={virtualInput ? shortcut ?? undefined : undefined} onPointerDown={!virtualInput ? undefined : event => onPress(key, event)} onPointerUp={!virtualInput ? undefined : () => onRelease(key)} onPointerCancel={!virtualInput ? undefined : () => onRelease(key)} onLostPointerCapture={!virtualInput ? undefined : () => onRelease(key)} onKeyDown={!virtualInput ? undefined : event => { if (shortcut && event.key.toLowerCase() === shortcut) onPressKeyboard(key, event); }} onKeyUp={!virtualInput ? undefined : event => { if (shortcut && event.key.toLowerCase() === shortcut) onReleaseKeyboard(key, event); }} onBlur={!virtualInput ? undefined : () => onRelease(key)}>{label}</button>)}
+           {virtualButtons.map(([key, fallback, active, placement, shortcut]) => { const label = keyboardInputOnly ? fallback : mappingButtonLabel(snapshot, key, fallback); const selected = snapshot.keyMapping?.phase === "Editing" && mappingSlots[snapshot.keyMapping.slot] === key; return <button type="button" key={key} data-physical-key={key} title={`${key} · ${label}`} disabled={!keyboardInputOnly && !virtualInput} className={`controller-key ${placement} ${active ? "is-held" : ""} ${selected ? "is-mapping-selected" : ""}`} style={keyboardInputOnly ? undefined : monitorKeyStyle(snapshot, placement)} aria-label={`${key} · ${label}`} aria-pressed={active} aria-keyshortcuts={virtualInput ? shortcut ?? undefined : undefined} onPointerDown={!virtualInput ? undefined : event => onPress(key, event)} onPointerUp={!virtualInput ? undefined : () => onRelease(key)} onPointerCancel={!virtualInput ? undefined : () => onRelease(key)} onLostPointerCapture={!virtualInput ? undefined : () => onRelease(key)} onKeyDown={!virtualInput ? undefined : event => { if (shortcut && event.key.toLowerCase() === shortcut) onPressKeyboard(key, event); }} onKeyUp={!virtualInput ? undefined : event => { if (shortcut && event.key.toLowerCase() === shortcut) onReleaseKeyboard(key, event); }} onBlur={!virtualInput ? undefined : () => onRelease(key)}>{label}</button>; })}
         </div>
         <div className="monitor-hardware-footer"><div className="monitor-footer-actions">{special.map(([key, label, active, shortcut]) => <button type="button" key={key} disabled={!keyboardInputOnly && !virtualInput} className={`monitor-action ${active ? "is-held" : ""}`} aria-pressed={active} aria-keyshortcuts={virtualInput ? shortcut || undefined : undefined} onPointerDown={!virtualInput ? undefined : event => onPress(key, event)} onPointerUp={!virtualInput ? undefined : () => onRelease(key)} onPointerCancel={!virtualInput ? undefined : () => onRelease(key)} onLostPointerCapture={!virtualInput ? undefined : () => onRelease(key)} onKeyDown={!virtualInput ? undefined : event => { if (shortcut && event.key === shortcut) onPressKeyboard(key, event); }} onKeyUp={!virtualInput ? undefined : event => { if (shortcut && event.key === shortcut) onReleaseKeyboard(key, event); }} onBlur={!virtualInput ? undefined : () => onRelease(key)}>{label}</button>)}</div></div>
+        {mappingControl}
       </div>
       <aside className="monitor-inspector">
          <div className="inspector-tabs"><button type="button" disabled={keyboardInputOnly} className={activeInspectorTab === "info" ? "active" : "inactive"} onClick={() => onInspectorTab("info")}><span><ControllerGlyph name="memory" /></span>控制器信息</button>{magneticAvailable && <button type="button" disabled={keyboardInputOnly} className={activeInspectorTab === "magnetic" ? "active" : "inactive"} onClick={() => onInspectorTab("magnetic")}><span><ControllerGlyph name="tune" /></span>磁轴设置</button>}</div>
-         {activeInspectorTab === "info" ? <InformationPanel snapshot={snapshot} command={command} keyboardInputOnly={keyboardInputOnly} /> : <MagneticPanelV2 snapshot={snapshot} command={command} />}
+         {activeInspectorTab === "info" ? <InformationPanel snapshot={snapshot} command={command} keyboardInputOnly={keyboardInputOnly} locked={locked} /> : <div className="mapping-configuration-lock" inert={locked} aria-disabled={locked || undefined}><MagneticPanelV2 snapshot={snapshot} command={command} /></div>}
       </aside>
     </div>
   </section>;
 }
 
-function InformationPanel({ snapshot, command, keyboardInputOnly = false }: { snapshot: ControllerSnapshot; command: ControllerCommandInvoker; keyboardInputOnly?: boolean }): ReactElement {
+function InformationPanel({ snapshot, command, keyboardInputOnly = false, locked = false }: { snapshot: ControllerSnapshot; command: ControllerCommandInvoker; keyboardInputOnly?: boolean; locked?: boolean }): ReactElement {
   const picoInformationAvailable = snapshot.identity.kind === "Pico" && !keyboardInputOnly;
   const kmMode = snapshot.deviceConfig.isKmMode;
   const currentMode = snapshot.identity.kind === "Pico"
@@ -750,9 +758,10 @@ function InformationPanel({ snapshot, command, keyboardInputOnly = false }: { sn
     <div className="identity-box"><span>当前连接的控制器</span><b>{keyboardInputOnly ? "键盘" : controllerDisplayName(snapshot)}</b></div>
     <InfoRow label="控制器名称" value={keyboardInputOnly ? "—" : controllerDisplayName(snapshot)} />
     <InfoRow label="固件版本" value={snapshot.identity.firmware === "—" ? "—" : `v${snapshot.identity.firmware}`} />
-    <InfoRow className="controller-mode-row" label="输入模式" value={<ControllerModeControl snapshot={snapshot} command={command} readOnly={keyboardInputOnly} />} />
-    {(picoInformationAvailable || keyboardInputOnly) && <InfoRow label="读卡器卡号" value={keyboardInputOnly ? "—" : snapshot.card.present ? `${snapshot.card.type} · ${snapshot.card.identifier}` : "未检测到"} />}
-    {(picoInformationAvailable || keyboardInputOnly) && <InfoRow label="供电线" value={keyboardInputOnly ? "—" : "未提供遥测"} />}
+    <InfoRow className="controller-mode-row" label="输入模式" value={<ControllerModeControl snapshot={snapshot} command={command} readOnly={keyboardInputOnly || locked} />} />
+    {picoInformationAvailable && <InfoRow label="读卡器" value={readerStatusLabel(snapshot.card)} />}
+    {(picoInformationAvailable || keyboardInputOnly) && <InfoRow className={keyboardInputOnly ? undefined : "controller-card-row"} label={keyboardInputOnly ? "读卡器卡号" : "卡片"} value={keyboardInputOnly ? "—" : snapshot.card.present ? <span className="controller-card-identifier" title={`${snapshot.card.type} · ${snapshot.card.identifier}`}>{snapshot.card.type} · {snapshot.card.identifier}</span> : "无卡"} />}
+    {(picoInformationAvailable || keyboardInputOnly) && <InfoRow label="供电线" value={keyboardInputOnly ? "—" : snapshot.power?.valid ? snapshot.power.cableConnected ? "已连接" : "未连接" : "未知（固件未提供）"} />}
     {(picoInformationAvailable || keyboardInputOnly) && <InfoRow label="当前模式" value={keyboardInputOnly ? "—" : currentMode} accent />}
   </div>;
 }
@@ -940,7 +949,7 @@ function ControllerAccordionsV2({ snapshot, command, disabled = false, keyboardI
   }, [snapshot.deviceConfig.valid, snapshot.deviceConfig.brightness,
     snapshot.deviceConfig.groundColor[0], snapshot.deviceConfig.groundColor[1], snapshot.deviceConfig.groundColor[2],
     snapshot.deviceConfig.sideColor[0], snapshot.deviceConfig.sideColor[1], snapshot.deviceConfig.sideColor[2],
-    snapshot.deviceConfig.cabPreset, snapshot.deviceConfig.cabGameMapping, snapshot.deviceConfigRevision]);
+    snapshot.deviceConfig.cabPreset, snapshot.deviceConfig.cabGameMapping, snapshot.deviceConfig.cabReactive, snapshot.deviceConfigRevision]);
   useEffect(() => {
     if (!snapshot.deviceConfig.valid) {
       leverHydratedRevision.current = null;
@@ -1075,7 +1084,8 @@ function ControllerAccordionsV2({ snapshot, command, disabled = false, keyboardI
   const cabPresetOptions = [
     { value: 0, label: "冰蓝电弧", color: [88, 194, 255] },
     { value: 1, label: "紫蓝霓虹", color: [109, 93, 251] },
-    { value: 2, label: "琥珀热能", color: [255, 122, 69] }
+    { value: 2, label: "琥珀热能", color: [255, 122, 69] },
+    { value: 3, label: "黑色背景", color: [0, 0, 0] }
   ] as const;
   const selectedCabPreset = cabPresetOptions.find(item => item.value === lighting.cabPreset) ?? cabPresetOptions[0];
   const lightOptions = [
@@ -1176,7 +1186,7 @@ function ControllerAccordionsV2({ snapshot, command, disabled = false, keyboardI
   const setCabPreset = (value: number) => applyLighting({ ...lightingRef.current, cabPreset: value });
   const toggleCabGameMapping = () => applyLighting({ ...lightingRef.current, cabGameMapping: !lightingRef.current.cabGameMapping });
   if (inputOnly) return <div className="controller-accordions"><section className="controller-accordion input-only-accordion"><div className="accordion-heading"><h3>设备功能</h3><span>ⓘ</span></div><div className="joystick-unavailable">当前控制器未提供灯光、磁轴或摇杆设置。可用的输入状态会显示在上方。</div></section></div>;
-  return <div className={`controller-accordions ${disabled ? "is-keyboard-disabled" : ""}`} aria-disabled={disabled || undefined}>
+  return <div className={`controller-accordions ${disabled ? "is-keyboard-disabled" : ""}`} inert={disabled} aria-disabled={disabled || undefined}>
     <fieldset className="controller-configuration-fieldset" disabled={disabled}>
     {(snapshot.capabilities.basicLighting || snapshot.capabilities.picoLighting) && <section className="controller-accordion lighting-accordion">
        <div className="accordion-heading"><h3>灯光控制</h3><span>ⓘ</span></div>
@@ -1188,8 +1198,11 @@ function ControllerAccordionsV2({ snapshot, command, disabled = false, keyboardI
           {showPicoColors && <div className="lighting-mode-list">{lightOptions.map(item => <button key={item.key} type="button" className={effectiveLightingMode === item.key ? "selected" : ""} disabled={!picoLightingWritable} onClick={() => setLightingMode(item.key)}><i style={{ background: hexColor(item.color) }} />{item.label}</button>)}</div>}
           {effectiveLightingMode === "frame" ? <div className={`lighting-color-editor cab-lighting-editor ${showPicoColors ? "" : "frame-only"}`}>
             <div className="color-editor-head"><i style={{ background: hexColor(selectedCabPreset.color) }} /><span>框体灯 · 预设</span></div>
-            <div className="cab-preset-list" role="radiogroup" aria-label="框体灯预设">{cabPresetOptions.map(item => <button key={item.value} type="button" className={lighting.cabPreset === item.value ? "selected" : ""} role="radio" aria-checked={lighting.cabPreset === item.value} disabled={!picoLightingWritable} onClick={() => setCabPreset(item.value)}><i style={{ background: hexColor(item.color) }} /><span>{item.label}</span></button>)}</div>
-            {showCabGameMapping && <button type="button" className={`cab-mapping-toggle ${lighting.cabGameMapping ? "selected" : ""}`} aria-pressed={lighting.cabGameMapping} disabled={!picoLightingWritable} onClick={toggleCabGameMapping}><i />游戏映射框体灯<span>{lighting.cabGameMapping ? "已启用" : "已停用"}</span></button>}
+            <div className="cab-preset-list" role="radiogroup" aria-label="框体灯预设">{cabPresetOptions.map(item => <button key={item.value} type="button" className={lighting.cabPreset === item.value ? "selected" : ""} role="radio" aria-checked={lighting.cabPreset === item.value} aria-label={item.label} title={item.label} disabled={!picoLightingWritable} onClick={() => setCabPreset(item.value)}><i style={{ background: hexColor(item.color) }} /><span>{item.label}</span></button>)}</div>
+            <div className="cab-lighting-toggles">
+              {showCabGameMapping && <button type="button" className={`cab-mapping-toggle ${lighting.cabGameMapping ? "selected" : ""}`} aria-pressed={lighting.cabGameMapping} disabled={!picoLightingWritable} onClick={toggleCabGameMapping}><i />游戏框体灯<span>{lighting.cabGameMapping ? "已启用" : "已停用"}</span></button>}
+              <button type="button" className={`cab-mapping-toggle ${lighting.cabReactive ? "selected" : ""}`} aria-pressed={lighting.cabReactive === true} disabled={!picoLightingWritable || snapshot.capabilities.reactiveLighting !== true} title={snapshot.capabilities.reactiveLighting ? undefined : "当前固件未提供击打响应能力"} onClick={() => { if (snapshot.capabilities.reactiveLighting === true) applyLighting({ ...lightingRef.current, cabReactive: !lightingRef.current.cabReactive }); }}><i />击打响应<span>{snapshot.capabilities.reactiveLighting !== true ? "固件不支持" : lighting.cabReactive ? "已启用" : "已停用"}</span></button>
+            </div>
           </div> : <div className="lighting-color-editor">
             <div className="color-editor-head"><i style={{ background: hexColor(selectedLighting.color) }} /><span>{selectedLighting.label} · RGB</span></div>
             <div className="rgb-lines">{(["R", "G", "B"] as const).map((channel, index) => { const position = (selectedLighting.color[index] / 255) * 100; return <div key={channel}><span>{channel}</span><i style={sliderPositionStyle(position)} onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); colorFromPointer(index, event); }} onPointerMove={event => { if (event.buttons > 0) colorFromPointer(index, event); }}><em style={{ width: `${position}%` }} /><input type="range" min="0" max="255" value={selectedLighting.color[index]} aria-label={`${selectedLighting.label} ${channel}`} disabled={!picoLightingWritable} onChange={event => updateSelectedColor(index, Number(event.currentTarget.value))} /></i><b>{selectedLighting.color[index]}</b></div>; })}</div>

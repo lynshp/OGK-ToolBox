@@ -115,7 +115,17 @@ export async function generatePlayerScoreImage(options: PlayerScoreImageOptions)
   const right = (value: string, x: number, y: number, size: number, color = colors.ink, weight = 400) => {
     setFont(size, weight); text(value, x - ctx.measureText(value).width, y, size, color, weight);
   };
-  const achievements = (score: PlayerScore) => [score.fullCombo || score.allBreak ? "FC" : "", score.fullBell ? "FB" : "", score.allBreak ? "AB" : ""].filter(Boolean).join(" · ");
+  const achievements = (score: PlayerScore, x: number, y: number) => {
+    let offset = x;
+    for (const [enabled, label] of [[score.fullBell, "FB"], [score.allBreak, "AB"]] as const) {
+      if (!enabled) continue;
+      ctx.save(); ctx.beginPath(); ctx.arc(offset + 12, y + 12, 11, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffed9c"; ctx.fill(); ctx.strokeStyle = "#196363"; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.textAlign = "center"; text(label, offset + 12, y + 15.5, 10, "#196363", 800);
+      ctx.restore(); offset += 28;
+    }
+    if (!score.fullBell && !score.allBreak) text("—", x, y + 16, 12, colors.muted, 600);
+  };
   const number = (value: number | undefined) => value === undefined ? "—" : value.toLocaleString("en-US");
   const constant = (value: number) => value.toFixed(2).replace(/0$/, "");
   const cover = (entry: RatingChart, x: number, y: number, size: number, rank: number, compact: boolean) => {
@@ -141,8 +151,9 @@ export async function generatePlayerScoreImage(options: PlayerScoreImageOptions)
     text(`${theme.name}  ${constant(entry.constant)}`, tx + 8, y + 28, 14, theme.ink, 700, contentWidth - 16);
     text(entry.music.title, tx, y + 56, 19, colors.ink, 700, contentWidth);
     text(number(entry.score.techScore), tx, y + 85, 25, colors.ink, 700);
-    right(scoreImageGrade(entry.score), x + w - 14, y + 85, 21, theme.ink, 700);
-    text(achievements(entry.score) || "—", tx, y + 105, 12, colors.muted, 600);
+    const grade = scoreImageGrade(entry.score);
+    right(grade, x + w - 14, y + 85, 21, grade === "—" ? colors.muted : "#a87908", 700);
+    achievements(entry.score, tx, y + 89);
     right(`+${(entry.rate1000 / group.limit / 1000).toFixed(5)}`, x + w - 14, y + 105, 14, colors.ink, 600);
   };
   const platinumCard = (entry: RatingChart | undefined, group: RatingGroup, index: number, x: number, y: number, w: number) => {

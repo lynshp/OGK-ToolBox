@@ -23,6 +23,15 @@ if (!process.versions.electron) {
     const pause = () => new Promise(resolve => setTimeout(resolve, 100));
     const wait = async condition => { const deadline = Date.now() + 10000; while (Date.now() < deadline) { if (await ev(`Boolean(${condition})`)) return; await new Promise(resolve => setTimeout(resolve, 40)); } throw new Error(`Timeout: ${condition}; ${await ev('document.body.textContent')}`); };
     const press = selector => ev(`(()=>{const button=document.querySelector(${JSON.stringify(selector)});if(!button||button.disabled)throw new Error('Unavailable control: '+${JSON.stringify(selector)});button.click();})()`);
+    const mouseClick = async selector => {
+      win.webContents.focus();
+      await ev(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center',behavior:'instant'})`);
+      await new Promise(resolve => setTimeout(resolve, 120));
+      const point = await ev(`(()=>{const element=document.querySelector(${JSON.stringify(selector)});const r=element.getBoundingClientRect();const point={x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};if(document.elementFromPoint(point.x,point.y)?.closest('button')!==element)throw new Error('Button hit blocked: '+document.elementFromPoint(point.x,point.y)?.outerHTML);return point;})()`);
+      win.webContents.sendInputEvent({type:'mouseMove',...point});
+      win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...point});
+      win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...point});
+    };
     const navigate = async page => { await press(`[data-nav-page="${page}"]`); await wait(page === 'option-packages' ? `document.querySelector('.option-packages-page')` : `!document.querySelector('.option-packages-page')`); };
     const rowExpr = id => `Array.from(document.querySelectorAll('.option-package-row')).find(row=>row.querySelector('.option-package-copy>b')?.textContent===${JSON.stringify(id)})`;
     const statusExpr = id => `${rowExpr(id)}?.querySelector('.option-status')?.textContent`;
@@ -81,11 +90,20 @@ if (!process.versions.electron) {
       await wait(`${rowExpr('A002')}?.querySelector('[role=alert]')?.textContent.includes('checksum rejected')`);
       assert.equal(await ev(statusExpr('A002')), '未下载');
       const cancelled = await start('A002');
-      await ev(`Array.from(${rowExpr('A002')}.querySelectorAll('button')).find(button=>button.textContent==='取消').click()`);
+      await ev('window.__optionStateTest.holdCancellation(true)');
+      await mouseClick('[aria-label="取消下载 A002"]');
+      await wait('document.querySelector(\'[aria-label="取消下载 A002"]\')?.disabled');
+      assert.match(await ev('document.querySelector(\'[aria-label="取消下载 A002"]\').textContent'), /正在取消/);
+      assert.equal(await ev('window.__optionStateTest.state().cancellations.length'), 1);
+      await ev(`window.__optionStateTest.late(${cancelled})`);
+      await mouseClick('[aria-label="取消下载 A002"]');
+      assert.equal(await ev('window.__optionStateTest.state().cancellations.length'), 1);
+      await finish(cancelled, 'cancelled');
       await wait(`!${rowExpr('A002')}?.querySelector('.option-row-download')`);
+      await ev('window.__optionStateTest.holdCancellation(false)');
       assert.equal(await ev(statusExpr('A002')), '未下载');
       assert.equal(await ev('window.__optionStateTest.state().jobs.find(job=>job.sequence===' + cancelled + ').settled'), true);
-      report.checks.push('failed validation and cancellation remain missing and retryable');
+      report.checks.push('trusted mouse cancel immediately shows disabled feedback, sends once, ignores late progress and remains retryable after confirmation');
 
       const oldJob = await start('A002'); await ev('window.__optionStateTest.hold(true)'); await refresh();
       const rootRead = await ev('window.__optionStateTest.state().reads.at(-1).index');

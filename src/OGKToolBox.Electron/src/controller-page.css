@@ -1737,3 +1737,83 @@
 .dark .controller-page.is-keyboard-input .controller-key.left-b,
 .dark .controller-page.is-keyboard-input .controller-key.right-b { --key-held-text: #fff; }
 .dark .controller-page.is-keyboard-input .monitor-action { --monitor-held-text: #fff; }
+
+/* Mapping guidance is an anchored, non-modal popover; it never changes workstation height. */
+.firmware-mapping-control { position: absolute; z-index: 4; right: 16px; bottom: 16px; }
+.firmware-mapping-trigger { height: 34px; padding: 0 12px; font-size: 14px; }
+.firmware-mapping-panel { position: fixed; inset: auto; width: 440px; max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); margin: 0; padding: 18px; overflow: auto; color: #536174; font: 500 13px/20px Inter, "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+.firmware-mapping-panel:popover-open { display: grid; gap: 14px; animation: surface-fade-in var(--motion-fast, 160ms) var(--page-motion-ease); }
+.firmware-mapping-panel::backdrop { background: transparent; pointer-events: none; }
+.firmware-mapping-heading { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.firmware-mapping-heading h2 { color: #263244; }
+.firmware-mapping-phase { margin-left: auto; padding: 2px 8px; border-radius: 999px; background: #fff0e9; color: #b64016; font-size: 12px; }
+.firmware-mapping-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.firmware-mapping-actions button { height: 32px; font-size: 13px; }
+.firmware-mapping-actions button:disabled { cursor: not-allowed; opacity: .5; }
+.firmware-mapping-actions button:hover:not(:disabled) { background: #f7fafd; border-color: #d94c1b; }
+.firmware-mapping-actions button:active:not(:disabled) { background: #fff0e9; }
+.firmware-mapping-guide { min-width: 0; padding: 12px; border-radius: 8px; background: #f7fafd; outline: 1px solid #d9e0e8; text-align: center; }
+.firmware-mapping-panel .firmware-mapping-guide p, .firmware-mapping-panel .firmware-mapping-message { margin: 0; overflow-wrap: anywhere; }
+.mapping-current-instruction h3 { margin: 2px 0 6px; color: #263244; font-size: 17px; line-height: 24px; }
+.mapping-current-instruction p { font-size: 12px; line-height: 20px; }
+.mapping-current-instruction { animation: workspace-page-in var(--motion-fast, 160ms) var(--page-motion-ease); }
+.mapping-selection-label { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 10px; color: #b64016; font-size: 13px; }
+.firmware-mapping-help { color: #6a7788; font-size: 11px; }
+.mapping-step-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 0; padding: 0; list-style: none; }
+.mapping-step-overview li { position: relative; display: grid; justify-items: center; gap: 5px; min-width: 0; color: #7d8998; }
+.mapping-step-overview li:not(:last-child)::after { position: absolute; top: 12px; left: calc(50% + 18px); width: calc(100% - 32px); height: 1px; background: #dce2ea; content: ""; }
+.mapping-step-overview li > span { display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid #dce2ea; border-radius: 50%; background: #f7fafd; font-size: 12px; font-weight: 700; }
+.mapping-step-overview li, .mapping-step-overview li > span {
+  transition: color var(--motion-fast, 160ms) var(--page-motion-ease),
+    background-color var(--motion-fast, 160ms) var(--page-motion-ease),
+    border-color var(--motion-fast, 160ms) var(--page-motion-ease),
+    box-shadow var(--motion-fast, 160ms) var(--page-motion-ease);
+}
+.mapping-step-overview small { font-size: 11px; line-height: 17px; white-space: nowrap; }
+.mapping-step-overview .is-current { color: #b64016; font-weight: 700; }
+.mapping-step-overview .is-current > span { border-color: #d94c1b; background: #d94c1b; color: #fff; box-shadow: 0 0 0 3px #fff0e9; }
+.mapping-step-overview .is-complete { color: #b64016; }
+.mapping-step-overview .is-complete > span { border-color: #f0c3b2; background: #fff0e9; }
+.mapping-step-overview svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.firmware-mapping-message { font-size: 12px; }
+.firmware-mapping-panel button:focus-visible, .firmware-mapping-guide:focus-visible,
+.controller-page .cab-preset-list button:focus-visible, .controller-page .cab-mapping-toggle:focus-visible { outline: 2px solid #d94c1b; outline-offset: 3px; }
+.controller-page .controller-key.is-mapping-selected { outline: 3px solid #d94c1b; outline-offset: 4px; box-shadow: 0 0 0 6px #d94c1b22; }
+.controller-page:has(.firmware-mapping-trigger) .controller-key { overflow-wrap: anywhere; padding: 2px; font-size: clamp(8px, 1.4cqw, 14px); }
+.mapping-configuration-lock[aria-disabled="true"] { opacity: .5; }
+.controller-card-row { min-width: 0; gap: 8px; }
+.controller-card-row > span { flex: 0 0 auto; }
+.controller-card-row > b { min-width: 0; justify-content: flex-end; }
+.controller-card-identifier { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit !important; font: inherit !important; }
+.information-content:has(.controller-card-row) { overflow: visible; }
+.information-content:has(.controller-card-row) .info-row { height: 42px; min-height: 42px; }
+.information-content:has(.controller-card-row) .identity-box { height: 65px; min-height: 65px; }
+.cab-lighting-editor { min-width: 0; container-type: inline-size; }
+.cab-preset-list { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cab-preset-list button { gap: 5px; padding: 0 6px; font-size: 14px; line-height: 20px; }
+.cab-lighting-toggles { display: grid; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.cab-lighting-toggles .cab-mapping-toggle { min-width: 0; gap: 6px; padding: 0 8px; font-size: 11px; white-space: nowrap; }
+@container (max-width: 360px) {
+  .cab-lighting-toggles .cab-mapping-toggle > span { display: none; }
+  .cab-preset-list button { gap: 4px; padding: 0 4px; }
+  .cab-preset-list button > i { width: 8px; height: 8px; }
+}
+.dark .firmware-mapping-panel { color: #c8d3df; }
+.dark .firmware-mapping-heading h2 { color: #ebeff5; }
+.dark .firmware-mapping-phase { background: #3a241e; color: #ffb092; }
+.dark .firmware-mapping-guide { background: #26313f; outline-color: #455468; }
+.dark .mapping-current-instruction h3 { color: #ebeff5; }
+.dark .mapping-selection-label, .dark .mapping-step-overview .is-current, .dark .mapping-step-overview .is-complete { color: #ffb092; }
+.dark .mapping-step-overview li > span { background: #26313f; border-color: #455468; }
+.dark .mapping-step-overview .is-current > span { background: #d94c1b; border-color: #d94c1b; box-shadow: 0 0 0 3px #3a241e; }
+.dark .mapping-step-overview .is-complete > span { background: #3a241e; border-color: #b95732; }
+.dark .mapping-step-overview li::after { background: #455468; }
+.dark .firmware-mapping-help { color: #9eabb9; }
+.dark .firmware-mapping-actions button:hover:not(:disabled) { background: #344354; border-color: #b95732; }
+.dark .firmware-mapping-actions button:active:not(:disabled) { background: #3a241e; }
+@media (prefers-reduced-motion: reduce) {
+  .firmware-mapping-panel, .firmware-mapping-panel:popover-open,
+  .firmware-mapping-panel *, .cab-mapping-toggle > i::after { transition: none; animation: none; }
+  .firmware-mapping-panel .mapping-step-overview li,
+  .firmware-mapping-panel .mapping-step-overview li > span { transition: none; }
+}

@@ -5,6 +5,8 @@ let selectedRoot = roots[0], holdReads = false, sequence = 0;
 const inventory = new Map(roots.map(root => [root, [{ name: 'A001', directoryPath: `${root}\\option\\A001`, version: '1.2.0',
   isValid: true, isLoaded: true, statusText: '已加载', fileCount: 2, size: 100 }]]));
 const reads = [], jobs = [], listeners = new Set();
+const cancellations = [];
+let holdCancellation = false;
 const summary = root => ({ gameRoot: root, musicCount: 0, cardCount: 0, characterCount: 0, resourceCount: 0, diagnosticCount: 0, gameVersion: '1.50.0' });
 const snapshot = root => ({ summary: summary(root), music: [], cards: [], characters: [], resources: [], diagnostics: [] });
 const directory = root => ({ directoryPath: `${root}\\option`, exists: true, totalFiles: inventory.get(root).length * 2,
@@ -45,13 +47,15 @@ function finish(sequence, phase = 'completed') {
     emit(job, phase, message); job.reject(new Error(message));
   }
 }
-window.ogk.cancelPackage = downloadId => finish(jobs.find(job => job.request.downloadId === downloadId && !job.settled).sequence, 'cancelled');
+window.ogk.cancelPackage = downloadId => { cancellations.push(downloadId); if (!holdCancellation) finish(jobs.find(job => job.request.downloadId === downloadId && !job.settled).sequence, 'cancelled'); };
 window.ogk.openOptionDirectory = async () => {};
 window.ogk.playerSaves = async () => ({ saves: [], capture: { enabled: false, installed: false }, profiles: { cards: [] } });
 window.__optionStateTest = {
   roots,
-  state: () => ({ reads: reads.map(({ index, root, settled }) => ({ index, root, settled })), jobs: jobs.map(({ sequence, request, settled }) => ({ sequence, request, settled })) }),
+  state: () => ({ cancellations, reads: reads.map(({ index, root, settled }) => ({ index, root, settled })), jobs: jobs.map(({ sequence, request, settled }) => ({ sequence, request, settled })) }),
   hold: value => { holdReads = value; },
+  holdCancellation: value => { holdCancellation = value; },
+  late: sequence => emit(jobs.find(job => job.sequence === sequence), 'downloading', 'late progress'),
   releaseRead: index => { const read = reads[index]; if (!read?.resolve || read.settled) throw new Error('Missing held anonymous read'); read.settled = true; read.resolve(read.snapshot); },
   releaseAll: () => reads.forEach(read => { if (read.resolve && !read.settled) { read.settled = true; read.resolve(read.snapshot); } }),
   releaseRoot: root => reads.forEach(read => { if (read.root === root && read.resolve && !read.settled) { read.settled = true; read.resolve(read.snapshot); } }),

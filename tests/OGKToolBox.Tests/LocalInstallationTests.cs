@@ -77,9 +77,9 @@ public sealed class LocalInstallationTests
 
         Assert.Contains(snapshot.Files, file => file.Kind == GameConfigurationFileKind.SegaTools && file.Exists);
         Assert.Contains(snapshot.Files, file => file.Kind == GameConfigurationFileKind.Mu3 && file.Exists);
-        Assert.Contains(snapshot.Files, file => file.Kind == GameConfigurationFileKind.ConfigClient && file.Exists);
-        Assert.Contains(snapshot.Files, file => file.Kind == GameConfigurationFileKind.ConfigCommon && file.Exists);
-        Assert.Contains(snapshot.Files, file => file.Kind == GameConfigurationFileKind.ConfigServer && file.Exists);
+        Assert.DoesNotContain(snapshot.Files, file => file.Kind is GameConfigurationFileKind.ConfigClient
+            or GameConfigurationFileKind.ConfigCommon or GameConfigurationFileKind.ConfigServer);
+        Assert.All(snapshot.Files, file => Assert.Null(file.ReadError));
         Assert.Contains(snapshot.Mods, mod => mod.Kind == InstalledModKind.MonoModPatch);
         Assert.DoesNotContain(snapshot.Files.SelectMany(file => file.Entries)
             .Where(entry => entry.IsSensitive), entry => entry.DisplayValue == entry.Value && entry.Value.Length > 0);

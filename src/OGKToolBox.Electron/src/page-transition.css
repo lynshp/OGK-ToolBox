@@ -82,3 +82,32 @@
   .filter-popover, .backup-popover, .launch-settings-popover { animation: none; }
 }
 .diagnostic-filters .filter-control { position: relative; min-width: 126px; z-index: 4; }
+
+/* Fade independent surfaces without moving their focus/positioning geometry.
+   Mapping owns its top-layer popover motion and must not animate twice. */
+.confirm-dialog:not(.firmware-mapping-panel),
+.hdd-wizard,
+.image-viewer,
+.card-details-dialog[open],
+.player-save-editor,
+.player-score-image-preview,
+.player-editor-save-menu {
+  animation: surface-fade-in var(--motion-fast, 160ms) var(--page-motion-ease);
+}
+@keyframes surface-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.hdd-step-content { animation: workspace-page-in var(--motion-fast, 160ms) var(--page-motion-ease); }
+.hdd-wizard > nav span,
+.hdd-wizard > nav i {
+  transition: color var(--motion-fast, 160ms) var(--page-motion-ease),
+    background-color var(--motion-fast, 160ms) var(--page-motion-ease),
+    border-color var(--motion-fast, 160ms) var(--page-motion-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .confirm-dialog:not(.firmware-mapping-panel), .hdd-wizard,
+  .image-viewer, .card-details-dialog[open], .hdd-step-content,
+  .player-save-editor, .player-score-image-preview, .player-editor-save-menu { animation: none; }
+  .hdd-wizard > nav span, .hdd-wizard > nav i { transition: none; }
+}

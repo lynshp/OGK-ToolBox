@@ -1,6 +1,7 @@
 import { queueManagedPlayerEdit, cancelManagedPlayerEdit, managedPlayerEditStatus } from "./player-profiles";
 import { importManagedPlayerSave, deleteManagedPlayerSaves, playerProfiles, scopedPlayerSaves, addPlayerCard, reorderPlayerCards, bindPlayerSave, refreshManagedPlayerSave, fetchManagedPlayerSave, mergePlayerBest } from "./player-profiles";
 import { app, BrowserWindow, dialog, ipcMain, screen, shell } from "electron";
+import { configureRendering } from "./rendering-policy";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
@@ -89,8 +90,7 @@ const packageDownloadControllers = new Map<string, AbortController>();
 const updateManager = new UpdateManager({
   stopSidecar: () => backend.stop(),
   stopController: () => controllerManager.stop(),
-  beginInstallQuit: () => { quitting = true; },
-  getWindow: () => mainWindow
+  beginInstallQuit: () => { quitting = true; }
 });
 const installations = new Map<string, Installation>();
 const chartSoundFiles = new Set([
@@ -139,11 +139,7 @@ async function inspectHddSetup(root: string): Promise<HddSetupInspection> {
   };
 }
 
-app.disableHardwareAcceleration();
-app.commandLine.appendSwitch("disable-gpu");
-app.commandLine.appendSwitch("disable-gpu-compositing");
-app.commandLine.appendSwitch("in-process-gpu");
-app.commandLine.appendSwitch("use-angle", "swiftshader");
+configureRendering(app);
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
 const thumbnailMemoryCache = new Map<string, Buffer>();
@@ -404,11 +400,11 @@ function releaseSha256(value: unknown): string | undefined {
   return /^[a-f\d]{64}$/.test(hash) ? hash : undefined;
 }
 
-async function githubReleaseSnapshot(repository: string, tag: string): Promise<GithubReleaseSnapshot> {
+async function githubReleaseSnapshot(repository: string, tag: string, signal?: AbortSignal): Promise<GithubReleaseSnapshot> {
   const [owner, name] = repository.split("/");
   const response = await githubSources.fetch(
     `https://api.github.com/repos/${owner}/${name}/releases/tags/${encodeURIComponent(tag)}`,
-    { headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" }, cache: "no-store" }
+    { headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" }, cache: "no-store", signal }
   );
   if (!response.ok) throw new Error(`读取 GitHub Release ${tag} 失败（${response.status}）。`);
   const payload = await response.json() as Record<string, unknown>;
@@ -429,9 +425,9 @@ async function githubReleaseSnapshot(repository: string, tag: string): Promise<G
   return { tag, publishedAt: Number.isFinite(parsedPublishedAt) ? parsedPublishedAt : 0, assets };
 }
 
-async function mergeModReleaseAssets(repository: string, mods: RemoteMod[], fallbackRelease: string): Promise<RemoteMod[]> {
+async function mergeModReleaseAssets(repository: string, mods: RemoteMod[], fallbackRelease: string, signal?: AbortSignal): Promise<RemoteMod[]> {
   const releases = (await Promise.all(modReleaseTags.map(async tag => {
-    try { return await githubReleaseSnapshot(repository, tag); }
+    try { return await githubReleaseSnapshot(repository, tag, signal); }
     catch { return null; }
   }))).filter((item): item is GithubReleaseSnapshot => item !== null);
   if (releases.length === 0) return mods.map(mod => ({ ...mod, release: fallbackRelease }));
@@ -466,7 +462,7 @@ async function mergeModReleaseAssets(repository: string, mods: RemoteMod[], fall
   return [...merged.values()];
 }
 
-async function packageManifestPayload(value: unknown): Promise<PackageManifestPayload> {
+async function packageManifestPayload(value: unknown, signal?: AbortSignal): Promise<PackageManifestPayload> {
   if (!value || typeof value !== "object") throw new Error("GitHub 更新清单格式无效。");
   const source = value as Record<string, unknown>;
   if (integer(source.schemaVersion) < 1 || !text(source.repository) || !text(source.release))
@@ -511,27 +507,44 @@ async function packageManifestPayload(value: unknown): Promise<PackageManifestPa
         fileCount: integer(entry.fileCount), required: entry.required === true, release: packageRelease
       }];
     }),
-    mods: await mergeModReleaseAssets(repository, parsedMods, manifestRelease),
+    mods: await mergeModReleaseAssets(repository, parsedMods, manifestRelease, signal),
     sourceUrl: packageManifestUrl,
     checkedAt: new Date().toISOString()
   };
 }
 
-async function packageManifest() {
+async function buildPackageManifest(): Promise<PackageManifestPayload> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 45_000);
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timeout = setTimeout(() => {
+      controller.abort();
+      reject(new Error("连接 GitHub 更新仓库超时，请检查网络后重试。"));
+    }, 45_000);
+  });
   try {
-    const response = await githubSources.fetch(packageManifestUrl, {
-      headers: { Accept: "application/json" }, signal: controller.signal, cache: "no-store"
-    });
-    if (!response.ok) throw new Error(`GitHub 更新清单请求失败（${response.status}）。`);
-    return packageManifestPayload(await response.json());
+    return await Promise.race([(async () => {
+      const response = await githubSources.fetch(packageManifestUrl, {
+        headers: { Accept: "application/json" }, signal: controller.signal, cache: "no-store"
+      });
+      if (!response.ok) throw new Error(`GitHub 更新清单请求失败（${response.status}）。`);
+      return await packageManifestPayload(await response.json(), controller.signal);
+    })(), expired]);
   }
   catch (error) {
     if (controller.signal.aborted) throw new Error("连接 GitHub 更新仓库超时，请检查网络后重试。");
     throw error instanceof Error ? error : new Error("读取 GitHub 更新清单失败。");
   }
-  finally { clearTimeout(timeout); }
+  finally { if (timeout) clearTimeout(timeout); }
+}
+
+// Share only a pending build; a later request must check the remote manifest again.
+let packageManifestInFlight: Promise<PackageManifestPayload> | undefined;
+function packageManifest(): Promise<PackageManifestPayload> {
+  if (!packageManifestInFlight) {
+    packageManifestInFlight = buildPackageManifest().finally(() => { packageManifestInFlight = undefined; });
+  }
+  return packageManifestInFlight;
 }
 
 type PackageDownloadRequest = {
@@ -631,7 +644,7 @@ async function removePackagePathBestEffort(target: string): Promise<void> {
 
 async function packagePathExists(value: string, controller: AbortController): Promise<boolean> {
   return packageFilesystemOperation(
-    () => fs.stat(value).then(stat => stat.isDirectory(), error => {
+    () => fs.stat(value).then(() => true, error => {
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return false;
       throw error;
     }),
@@ -653,19 +666,36 @@ async function downloadPackageAsset(
   controller: AbortController,
   tempPath: string
 ): Promise<void> {
-  const totalFromManifest = entry.size > 0 ? entry.size : 0;
-  const response = await githubSources.fetch(packageAssetUrl(manifest, entry.asset, entry.release), {
-    headers: { Accept: "application/octet-stream" }, signal: controller.signal
-  });
-  if (!response.ok) throw new Error(`GitHub 下载失败（${response.status}）。`);
-  if (!response.body) throw new Error("GitHub 没有返回下载内容。");
-
-  const total = Number(response.headers.get("content-length")) || totalFromManifest;
-  const startedAt = Date.now();
+  // Bound connection setup and each idle read, not the whole large download.
+  const transfer = new AbortController();
+  const abort = () => transfer.abort();
+  controller.signal.addEventListener("abort", abort, { once: true });
+  if (controller.signal.aborted) abort();
+  const networkWait = async <T>(start: () => Promise<T>): Promise<T> => {
+    if (transfer.signal.aborted) throw new Error("下载已取消。");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort!: () => void;
+    const interrupted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(new Error("下载已取消。"));
+      transfer.signal.addEventListener("abort", onAbort, { once: true });
+      timer = setTimeout(() => {
+        reject(new Error("下载连接或接收数据超时（60 秒无响应），请检查网络或切换来源后重试。"));
+        transfer.abort();
+      }, 60_000);
+    });
+    try { return await Promise.race([start(), interrupted]); }
+    finally {
+      if (timer) clearTimeout(timer);
+      transfer.signal.removeEventListener("abort", onAbort);
+    }
+  };
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  let total = entry.size > 0 ? entry.size : 0;
   let received = 0;
   let lastReportAt = 0;
+  const startedAt = Date.now();
   const hash = createHash("sha256");
-  const handle = await fs.open(tempPath, "w");
   const report = (phase: PackageDownloadPhase, message?: string) => {
     const elapsed = Math.max(1, Date.now() - startedAt) / 1000;
     const speed = received / elapsed;
@@ -676,34 +706,70 @@ async function downloadPackageAsset(
         : phase === "completed" ? 100 : 96 : 0, speed, message
     });
   };
-  report("downloading");
   try {
-    const reader = response.body.getReader();
+    const response = await networkWait(() => githubSources.fetch(packageAssetUrl(manifest, entry.asset, entry.release), {
+      headers: { Accept: "application/octet-stream" }, signal: transfer.signal
+    }));
+    if (response.body) reader = response.body.getReader();
+    if (response.status !== 200) throw new Error(`GitHub 下载失败（${response.status}）。`);
+    if (!reader) throw new Error("GitHub 没有返回下载内容。");
+    if (/text\/html/i.test(response.headers.get("content-type") ?? "")) throw new Error("GitHub 返回网页而非更新资产。");
+    // Encoded Content-Length describes wire bytes, not the decoded body.
+    const length = Number(response.headers.get("content-length"));
+    const bodyLength = !response.headers.get("content-encoding") && Number.isSafeInteger(length) && length > 0 ? length : 0;
+    total = bodyLength || total;
+    handle = await fs.open(tempPath, "w");
+    report("downloading");
     while (true) {
+      const chunk = await networkWait(() => reader!.read());
       if (controller.signal.aborted) throw new Error("下载已取消。");
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      if (!chunk.value?.length) continue;
-      const bytes = Buffer.from(chunk.value);
-      await handle.write(bytes);
-      hash.update(bytes);
-      received += bytes.length;
-      const now = Date.now();
-      if (now - lastReportAt >= 100 || (total > 0 && received >= total)) {
-        lastReportAt = now;
-        report("downloading");
-      }
-      // GitHub supplies Content-Length. Do not wait on a delayed final stream
-      // marker or a proxy that never resolves reader.cancel() after all bytes
-      // arrive. The file is complete and can be verified immediately.
-      if (total > 0 && received >= total) {
-        void reader.cancel().catch(() => undefined);
+      if (chunk.done) {
+        if (bodyLength && received !== bodyLength) throw new Error("下载响应提前结束，文件不完整。");
         break;
       }
+      if (!chunk.value?.length) continue;
+      if (bodyLength && received + chunk.value.length > bodyLength) throw new Error("下载响应长度超过 Content-Length。");
+      // Bound synchronous copying/hashing even if a proxy returns a huge chunk.
+      const sliceSize = 1024 * 1024;
+      for (let start = 0; start < chunk.value.length; start += sliceSize) {
+        if (controller.signal.aborted) throw new Error("下载已取消。");
+        const bytes = Buffer.from(chunk.value.subarray(start, start + sliceSize));
+        // FileHandle.write may legally write only part of a buffer.
+        let offset = 0;
+        while (offset < bytes.length) {
+          if (controller.signal.aborted) throw new Error("下载已取消。");
+          const { bytesWritten } = await handle.write(bytes, offset, bytes.length - offset);
+          if (bytesWritten <= 0) throw new Error("写入更新包失败：磁盘没有写入数据。");
+          offset += bytesWritten;
+        }
+        if (controller.signal.aborted) throw new Error("下载已取消。");
+        hash.update(bytes);
+        received += bytes.length;
+        const now = Date.now();
+        if (now - lastReportAt >= 100 || (total > 0 && received >= total)) {
+          lastReportAt = now;
+          report("downloading");
+        }
+        // Also yield with immediately settled writes (e.g. buffered/test IO).
+        if (start + sliceSize < chunk.value.length) await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      // Only a transport length (never the manifest estimate) can replace EOF.
+      // Cancellation is best effort: some proxies never settle cancel().
+      if (bodyLength && received === bodyLength) break;
     }
+    if (controller.signal.aborted) throw new Error("下载已取消。");
   }
-  finally { await handle.close(); }
+  finally {
+    controller.signal.removeEventListener("abort", abort);
+    transfer.abort();
+    if (reader) {
+      void reader.cancel().catch(() => undefined);
+      try { reader.releaseLock(); } catch { /* A pending read is being aborted. */ }
+    }
+    await handle?.close();
+  }
 
+  if (controller.signal.aborted) throw new Error("下载已取消。");
   const expected = String(entry.sha256 ?? "").trim().toLowerCase();
   const actual = hash.digest("hex").toLowerCase();
   report("verifying", "正在校验 SHA-256…");
@@ -747,7 +813,7 @@ async function expandZip(zipPath: string, destination: string, controller: Abort
       child.once("close", code => code === 0 ? finish() : finish(new Error(errorOutput.trim() || `解压失败（${code ?? "unknown"}）。`)));
     });
   }
-  finally { await fs.rm(scriptPath, { force: true }); }
+  finally { void removePackagePathBestEffort(scriptPath); }
 }
 
 async function replaceDirectory(source: string, target: string, controller: AbortController): Promise<void> {
@@ -756,8 +822,7 @@ async function replaceDirectory(source: string, target: string, controller: Abor
   let installed = false;
   try {
     if (await packagePathExists(target, controller)) {
-      await packageFilesystemOperation(() => fs.rename(target, backup), controller, "移动旧更新包");
-      backupCreated = true;
+      await packageFilesystemOperation(() => fs.rename(target, backup).then(() => { backupCreated = true; }), controller, "移动旧更新包");
     }
     await packageFilesystemOperation(() => fs.rename(source, target), controller, "安装更新包目录");
     installed = true;
@@ -787,8 +852,7 @@ async function replaceFile(source: string, target: string, controller: AbortCont
   let installed = false;
   try {
     if (await packagePathExists(target, controller)) {
-      await packageFilesystemOperation(() => fs.rename(target, backup), controller, "移动旧 Mod");
-      backupCreated = true;
+      await packageFilesystemOperation(() => fs.rename(target, backup).then(() => { backupCreated = true; }), controller, "移动旧 Mod");
     }
     await packageFilesystemOperation(() => fs.rename(source, target), controller, "安装 Mod");
     installed = true;
@@ -922,6 +986,22 @@ async function installDownloadedPackage(
   return { kind: request.kind, id: request.id, path: target };
 }
 
+// Stop only this task's wait; the shared manifest request may serve other tasks.
+async function waitForPackageManifest(controller: AbortController): Promise<PackageManifestPayload> {
+  if (controller.signal.aborted) throw new Error("下载已取消。");
+  let onAbort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new Error("下载已取消。"));
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    const manifest = await Promise.race([packageManifest(), cancelled]);
+    if (controller.signal.aborted) throw new Error("下载已取消。");
+    return manifest;
+  }
+  finally { controller.signal.removeEventListener("abort", onAbort); }
+}
+
 async function downloadAndInstallPackage(
   sender: { id: number; isDestroyed(): boolean; send(channel: string, value: PackageProgress): void },
   request: PackageDownloadRequest
@@ -930,20 +1010,25 @@ async function downloadAndInstallPackage(
   if (!/^[a-z\d_.:-]{1,120}$/i.test(downloadId)) throw new Error("下载任务编号无效。");
   if (request.kind !== "option" && request.kind !== "mod") throw new Error("下载类型无效。");
   const id = String(request.id ?? "").trim();
-  const manifest = await packageManifest();
-  const entry = request.kind === "option"
-    ? manifest.optionPackages.find(item => item.id.toLowerCase() === id.toLowerCase())
-    : manifest.mods.find(item => item.id.toLowerCase() === id.toLowerCase());
-  if (!entry) throw new Error("更新清单中没有找到这个资产。");
-
+  request = { ...request, downloadId, id };
   const key = packageDownloadKey(sender, downloadId);
   if (packageDownloadControllers.has(key)) throw new Error("这个下载任务已经在进行中。");
   const controller = new AbortController();
   packageDownloadControllers.set(key, controller);
-  const tempPath = path.join(app.getPath("temp"), `ogk-package-${request.kind}-${randomUUID()}${request.kind === "option" ? ".zip" : ".dll"}`);
+  let entry: RemoteOptionPackage | RemoteMod | undefined;
+  let tempPath: string | undefined;
   try {
+    const manifest = await waitForPackageManifest(controller);
+    entry = request.kind === "option"
+      ? manifest.optionPackages.find(item => item.id.toLowerCase() === id.toLowerCase())
+      : manifest.mods.find(item => item.id.toLowerCase() === id.toLowerCase());
+    if (!entry) throw new Error("更新清单中没有找到这个资产。");
+    if (controller.signal.aborted) throw new Error("下载已取消。");
+    tempPath = path.join(app.getPath("temp"), `ogk-package-${request.kind}-${randomUUID()}${request.kind === "option" ? ".zip" : ".dll"}`);
     await fs.mkdir(path.dirname(tempPath), { recursive: true });
+    if (controller.signal.aborted) throw new Error("下载已取消。");
     await downloadPackageAsset(sender, request, manifest, entry, controller, tempPath);
+    if (controller.signal.aborted) throw new Error("下载已取消。");
     const result = await installDownloadedPackage(sender, request, entry, tempPath, controller);
     return result;
   }
@@ -952,13 +1037,13 @@ async function downloadAndInstallPackage(
     const message = cancelled ? "下载已取消。" : error instanceof Error ? error.message : "下载或安装失败。";
     emitPackageProgress(sender, {
       downloadId, kind: request.kind, id, phase: cancelled ? "cancelled" : "error", received: 0,
-      total: entry.size > 0 ? entry.size : 0, percent: 0, speed: 0, error: message, message
+      total: entry && entry.size > 0 ? entry.size : 0, percent: 0, speed: 0, error: message, message
     });
     throw new Error(message);
   }
   finally {
     packageDownloadControllers.delete(key);
-    void removePackagePathBestEffort(tempPath);
+    if (tempPath) void removePackagePathBestEffort(tempPath);
   }
 }
 
@@ -1578,6 +1663,11 @@ ipcMain.handle("controller:select-backend", (_event, backendId: string) => contr
 ipcMain.handle("controller:brightness", (_event, brightness: number) => controllerManager.setBrightness(brightness));
 ipcMain.handle("controller:custom-color", (_event, red: number, green: number, blue: number) => controllerManager.setCustomColor(red, green, blue));
 ipcMain.handle("controller:pico-lighting", (_event, request: any) => controllerManager.setPicoLighting(request));
+ipcMain.handle("controller:mapping-start", (_event, restoreDefaults = false) => controllerManager.mappingStart(restoreDefaults));
+ipcMain.handle("controller:mapping-target", (_event, sessionId: string, usage: number, pressed: boolean) => controllerManager.mappingTarget(sessionId, usage, pressed));
+ipcMain.handle("controller:mapping-finish", (_event, sessionId: string) => controllerManager.mappingFinish(sessionId));
+ipcMain.handle("controller:mapping-cancel", (_event, sessionId: string) => controllerManager.mappingCancel(sessionId));
+ipcMain.handle("controller:mapping-renew", (_event, sessionId: string) => controllerManager.mappingRenew(sessionId));
 ipcMain.handle("controller:hall", (_event, request: any) => controllerManager.setHall(request));
 ipcMain.handle("controller:hall-calibration", (_event, action: string) => controllerManager.hallCalibration(action));
 ipcMain.handle("controller:hall-query", () => controllerManager.hallQuery());

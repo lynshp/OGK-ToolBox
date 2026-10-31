@@ -1,0 +1,25 @@
+.player-best-list.is-game-cards{grid-template-columns:repeat(auto-fill,var(--player-best-card-width,160px));gap:20px var(--player-best-card-gap,18px);padding:2px var(--player-game-card-overhang,4px) 4px 0}
+.player-best-list.is-game-cards>li{display:block;padding:0;border:0;border-radius:0;background:transparent;width:100%}
+.dark .player-best-list.is-game-cards>li{background:transparent}
+.player-game-card{position:relative;width:100%;aspect-ratio:278 / 471;isolation:isolate}
+.player-game-card-base{position:absolute;left:0;top:2.7601%;width:100%;height:97.2399%;overflow:hidden;pointer-events:none;user-select:none}
+.player-game-card-base img{position:absolute;left:0;top:0;width:100%;height:100%}
+/* LUNATIC's source sprite has 16px of outer glow on every side. Crop that
+   margin while preserving the same 278x458 inner coordinates as other cards. */
+.player-game-card[data-difficulty="4"] .player-game-card-base img{left:-5.7554%;top:-3.4934%;width:111.5108%;height:106.9869%}
+.player-game-card-jacket{position:absolute;left:10.4317%;top:31.6348%;width:79.1367%;height:46.7091%;display:grid;place-items:center;color:#fff;background:#25364d30}
+.player-game-card-jacket img{display:block;width:100%;height:100%;object-fit:cover}
+.player-game-card-jacket>b{font-size:28px;opacity:.7}
+.player-game-card-overlay{position:absolute;left:0;top:0;width:102.1583%;height:100%;pointer-events:none}
+.player-game-card-description{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.player-best-style-toggle{min-width:112px}
+.player-best-scroll.is-style-transition{view-transition-name:player-best-view}
+html.player-best-transition .workspace{view-transition-name:none}
+html.player-best-transition::view-transition-group(root){animation:none}
+html.player-best-transition::view-transition-old(root),html.player-best-transition::view-transition-new(root){animation:none;mix-blend-mode:normal}
+html.player-best-transition::view-transition{pointer-events:none}
+html.player-best-transition::view-transition-group(player-best-view){animation-duration:240ms;animation-timing-function:cubic-bezier(.22,1,.36,1)}
+html.player-best-transition::view-transition-old(player-best-view){animation:player-best-view-out 180ms cubic-bezier(.22,1,.36,1) both;mix-blend-mode:normal}
+html.player-best-transition::view-transition-new(player-best-view){animation:player-best-view-in 240ms cubic-bezier(.22,1,.36,1) both;mix-blend-mode:normal}
+@keyframes player-best-view-out{to{opacity:0;transform:translateY(-6px)}}
+@keyframes player-best-view-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}

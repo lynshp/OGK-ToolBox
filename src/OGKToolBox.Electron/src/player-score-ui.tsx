@@ -5,11 +5,11 @@ import "./player-score-ui.css";
 export function DifficultyBadge({ difficulty, children }: { difficulty: number; children?: React.ReactNode }) {
   return <span className={`score-difficulty difficulty-${difficulty}`}>{children ?? difficultyNames[difficulty] ?? "未知"}</span>;
 }
-export function ScoreAchievements({ score, compact = false }: { score?: PlayerScore; compact?: boolean }) {
-  const achievements = [[score?.fullCombo || score?.allBreak, "FC", "Full Combo"], [score?.fullBell, "FB", "Full Bell"], [score?.allBreak, "AB", "All Break"]] as const;
+export function ScoreAchievements({ score, compact = false, medals = false }: { score?: PlayerScore; compact?: boolean; medals?: boolean }) {
+  const achievements = [[score?.fullCombo && !score?.allBreak, "FC", "Full Combo"], [score?.fullBell, "FB", "Full Bell"], [score?.allBreak, "AB", "All Break"]] as const;
   const achieved = achievements.filter(([enabled]) => enabled);
   if (compact && !achieved.length) return null;
-  return <span className="score-achievements" aria-label="达成状态">{achieved.length ? achieved.map(([, label, title]) => <span key={label} title={`${title} · 已达成`} aria-label={`${title} 已达成`}>{label}</span>) : <span className="is-empty">暂无达成</span>}</span>;
+  return <span className={`score-achievements${compact ? " is-compact" : ""}`} aria-label="达成状态">{achieved.length ? achieved.map(([, label, title]) => <span key={label} className={medals ? "score-achievement-medal" : undefined} title={`${title} · 已达成`} aria-label={`${title} 已达成`}>{label}</span>) : <span className="is-empty">暂无达成</span>}</span>;
 }
 export function SaveFeedback({ error = false, children }: { error?: boolean; children: React.ReactNode }) {
   return <div className={`player-save-feedback${error ? " is-error" : ""}`} role={error ? "alert" : "status"}>
